@@ -5,9 +5,8 @@
 //! (network, video, decoding, security) behind "Show details". Ctrl+C copies it all, as in
 //! mstsc: unlike a message box, a task dialog does not do it by itself.
 
-use crate::language::trw;
 use qdwc_core::locale::decimal;
-use qdwc_core::{tr, trf};
+use qdwc_core::t;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -47,14 +46,14 @@ pub fn store(diagnostics: Diagnostics) {
 /// The sound in one line: what libwebrtc's buffer holds, and what it had to make up for.
 fn audio_text(d: &Diagnostics) -> String {
     let Some(a) = &d.audio else {
-        return tr!("pas de son reçu", "no sound received").into();
+        return t!("quality.no_sound").into();
     };
     let percent = decimal(format!("{:.1}", a.concealed_percent));
-    trf!(
-        "tampon {:.0} ms, reconstitué {percent} % ({} fois)",
-        "buffer {:.0} ms, concealed {percent}% ({} times)",
-        a.buffer_ms,
-        a.concealment_events
+    t!(
+        "quality.sound",
+        buffer = format!("{:.0}", a.buffer_ms),
+        percent,
+        times = a.concealment_events
     )
 }
 
@@ -66,14 +65,19 @@ fn screens_text(d: &Diagnostics) -> String {
     // sends a frame only when the screen changes makes such gaps on any desktop at rest.
     let line = |label: String, w: u32, h: u32, fps: f64, kbps: Option<f64>, dropped: u32| {
         let kbps = kbps.map_or("?".into(), rate);
-        trf!(
-            "{label} : {w} × {h}, {fps:.0} images/s, {kbps}, perdues : {dropped}",
-            "{label}: {w} × {h}, {fps:.0} frames/s, {kbps}, lost: {dropped}"
+        t!(
+            "quality.screen_line",
+            label,
+            width = w,
+            height = h,
+            fps = format!("{fps:.0}"),
+            rate = kbps,
+            dropped
         )
     };
     if d.screens.len() < 2 {
         let mut text = line(
-            "Image".into(),
+            t!("quality.picture").into(),
             d.width,
             d.height,
             d.fps,
@@ -81,10 +85,8 @@ fn screens_text(d: &Diagnostics) -> String {
             d.frames_dropped,
         );
         if let Some(latency) = latency_text(d, d.screens.first(), true) {
-            text.push_str(&trf!(
-                "\nLatence estimée : {latency}",
-                "\nEstimated latency: {latency}"
-            ));
+            text.push('\n');
+            text.push_str(&t!("quality.latency", latency));
         }
         return text;
     }
@@ -93,7 +95,7 @@ fn screens_text(d: &Diagnostics) -> String {
         .enumerate()
         .map(|(i, v)| {
             let mut text = line(
-                trf!("Écran {}", "Screen {}", v.screen.unwrap_or(i) + 1),
+                t!("quality.screen", number = v.screen.unwrap_or(i) + 1),
                 v.width,
                 v.height,
                 v.fps,
@@ -101,10 +103,8 @@ fn screens_text(d: &Diagnostics) -> String {
                 v.frames_dropped,
             );
             if let Some(latency) = latency_text(d, Some(v), i == 0) {
-                text.push_str(&trf!(
-                    "\n    latence estimée : {latency}",
-                    "\n    estimated latency: {latency}"
-                ));
+                text.push_str("\n    ");
+                text.push_str(&t!("quality.screen_latency", latency));
             }
             text
         })
@@ -127,16 +127,16 @@ fn latency_text(d: &Diagnostics, v: Option<&ScreenVideo>, first: bool) -> Option
         v.and_then(|v| v.buffer_ms)
     };
     let parts = [
-        (tr!("serveur", "server"), server.map(|(mean, _)| ms(mean))),
-        (tr!("réseau", "network"), network),
-        (tr!("tampon", "buffer"), buffer),
+        (t!("quality.server"), server.map(|(mean, _)| ms(mean))),
+        (t!("quality.network"), network),
+        (t!("quality.buffer"), buffer),
     ];
     if parts.iter().all(|(_, p)| p.is_none()) {
         return None;
     }
     let total: f64 = parts.iter().filter_map(|(_, p)| *p).sum();
     let at_least = if parts.iter().any(|(_, p)| p.is_none()) {
-        tr!("au moins ", "at least ")
+        t!("quality.at_least")
     } else {
         ""
     };
@@ -149,11 +149,7 @@ fn latency_text(d: &Diagnostics, v: Option<&ScreenVideo>, first: bool) -> Option
         .collect::<Vec<_>>()
         .join(" + ");
     let worst = server.map_or(String::new(), |(_, max)| {
-        trf!(
-            ", pire image au serveur {:.0} ms",
-            ", worst frame on the server {:.0} ms",
-            ms(max)
-        )
+        t!("quality.worst_frame", ms = format!("{:.0}", ms(max)))
     });
     Some(format!("{at_least}{total:.0} ms ({detail} ms{worst})"))
 }
@@ -161,41 +157,22 @@ fn latency_text(d: &Diagnostics, v: Option<&ScreenVideo>, first: bool) -> Option
 /// The one-sentence verdict, as mstsc words it.
 fn verdict(d: &Diagnostics) -> String {
     if d.sample.bars == 0 {
-        return tr!(
-            "Aucune image n'est reçue du bureau distant pour le moment.",
-            "No picture is coming from the remote desktop at the moment."
-        )
-        .into();
+        return t!("quality.no_picture").into();
     }
     let quality = match d.sample.bars {
-        4 => tr!("excellente", "excellent"),
-        3 => tr!("bonne", "good"),
-        2 => tr!("moyenne", "fair"),
-        _ => tr!("faible", "poor"),
+        4 => t!("quality.excellent"),
+        3 => t!("quality.good"),
+        2 => t!("quality.fair"),
+        _ => t!("quality.poor"),
     };
     let udp = d.protocol.eq_ignore_ascii_case("udp");
     let path = match (d.path, udp) {
-        (Path::Relayed, _) => tr!(
-            "les images passent par un serveur relais",
-            "the pictures go through a relay server"
-        ),
-        (_, false) => tr!(
-            "les images arrivent en TCP, plus sensible aux pertes que l'UDP",
-            "the pictures come over TCP, which suffers more from losses than UDP"
-        ),
-        (Path::Local, true) => tr!(
-            "les images arrivent en UDP, directement sur le réseau local",
-            "the pictures come over UDP, directly on the local network"
-        ),
-        _ => tr!(
-            "les images arrivent en UDP, directement par Internet",
-            "the pictures come over UDP, directly through the Internet"
-        ),
+        (Path::Relayed, _) => t!("quality.over_relay"),
+        (_, false) => t!("quality.over_tcp"),
+        (Path::Local, true) => t!("quality.over_udp_local"),
+        _ => t!("quality.over_udp_internet"),
     };
-    trf!(
-        "La qualité de votre connexion est {quality} et {path}.",
-        "The quality of your connection is {quality} and {path}."
-    )
+    t!("quality.verdict", quality, path)
 }
 
 fn path_text(d: &Diagnostics) -> String {
@@ -205,13 +182,10 @@ fn path_text(d: &Diagnostics) -> String {
         d.protocol.to_uppercase()
     };
     let path = match d.path {
-        Path::Unknown => tr!("chemin non établi", "path not established"),
-        Path::Local => tr!("direct, réseau local", "direct, local network"),
-        Path::Direct => tr!("direct, par Internet", "direct, through the Internet"),
-        Path::Relayed => tr!(
-            "par un serveur relais (TURN)",
-            "through a relay server (TURN)"
-        ),
+        Path::Unknown => t!("quality.path_unknown"),
+        Path::Local => t!("quality.path_local"),
+        Path::Direct => t!("quality.path_direct"),
+        Path::Relayed => t!("quality.path_relayed"),
     };
     format!("{protocol} ({path})")
 }
@@ -231,10 +205,10 @@ fn codec_text(d: &Diagnostics) -> String {
     };
     let profile = match name.to_ascii_uppercase().as_str() {
         "VP9" => match param("profile-id").as_deref().unwrap_or("0") {
-            "0" => tr!("profil 0 (4:2:0)", "profile 0 (4:2:0)"),
-            "1" => tr!("profil 1 (4:4:4)", "profile 1 (4:4:4)"),
-            "2" => tr!("profil 2 (4:2:0, 10 bits)", "profile 2 (4:2:0, 10-bit)"),
-            "3" => tr!("profil 3 (4:4:4, 10 bits)", "profile 3 (4:4:4, 10-bit)"),
+            "0" => t!("quality.vp9_profile_0"),
+            "1" => t!("quality.vp9_profile_1"),
+            "2" => t!("quality.vp9_profile_2"),
+            "3" => t!("quality.vp9_profile_3"),
             _ => "",
         },
         "AV1" => match param("profile").as_deref().unwrap_or("0") {
@@ -245,7 +219,7 @@ fn codec_text(d: &Diagnostics) -> String {
         },
         "H265" => match param("profile-id").as_deref().unwrap_or("1") {
             "1" => "Main (4:2:0)",
-            "2" => tr!("Main 10 (4:2:0, 10 bits)", "Main 10 (4:2:0, 10-bit)"),
+            "2" => t!("quality.hevc_main_10"),
             "4" => "Range Extensions (4:4:4)",
             _ => "",
         },
@@ -261,11 +235,8 @@ fn codec_text(d: &Diagnostics) -> String {
 fn decoder_text(d: &Diagnostics) -> String {
     match d.decoder.as_str() {
         "" => "-".into(),
-        "Passthrough" => tr!("décodé par le GPU", "decoded by the GPU").into(),
-        name => trf!(
-            "décodé par le processeur ({name})",
-            "decoded by the processor ({name})"
-        ),
+        "Passthrough" => t!("quality.decoded_by_gpu").into(),
+        name => t!("quality.decoded_by_processor", name),
     }
 }
 
@@ -337,70 +308,32 @@ fn windows_version() -> String {
 
 fn details(d: &Diagnostics, host: &str, url: &str) -> String {
     let q = &d.sample;
-    let rtt = q
-        .rtt_ms
-        .map_or(tr!("non mesuré", "not measured").into(), |r| {
-            if r < 1.0 {
-                "< 1 ms".into()
-            } else {
-                format!("{r:.0} ms")
-            }
-        });
+    let rtt = q.rtt_ms.map_or(t!("quality.not_measured").into(), |r| {
+        if r < 1.0 {
+            "< 1 ms".into()
+        } else {
+            format!("{r:.0} ms")
+        }
+    });
     let available = d.available_kbps.map_or(String::new(), |kbps| {
-        trf!(" sur {} disponibles", " of {} available", rate(kbps))
+        t!("quality.available", rate = rate(kbps))
     });
     let encrypted = if url.starts_with("wss://") {
-        tr!("chiffré (TLS, DTLS-SRTP)", "encrypted (TLS, DTLS-SRTP)")
+        t!("quality.encrypted")
     } else {
-        tr!(
-            "signalisation NON chiffrée, média chiffré (DTLS-SRTP)",
-            "signalling NOT encrypted, media encrypted (DTLS-SRTP)"
-        )
+        t!("quality.signalling_not_encrypted")
     };
     let video_buffer = d.video_buffer_ms.map_or(String::new(), |ms| {
-        trf!(", tampon {ms:.0} ms", ", buffer {ms:.0} ms")
+        t!("quality.video_buffer", ms = format!("{ms:.0}"))
     });
-    trf!(
-        "Horodatage (UTC) : {now}\n\
-         Client : qdwc-session {version} (x64), {os}\n\
-         Serveur : {host} ({url})\n\
-         \n\
-         [Réseau]\n\
-         Transport : {path}, {encrypted}\n\
-         Aller-retour : {rtt}, pertes : {loss} %, gigue : {jitter:.0} ms\n\
-         Débit reçu : {received}{available}\n\
-         Débit émis : {sent}{outgoing}\n\
-         \n\
-         [Vidéo]\n\
-         Codec : {codec}, {decoder}{video_buffer}\n\
-         {screens}\n\
-         Images clés demandées : {plis}, retransmissions demandées : {nacks}\n\
-         \n\
-         [Son]\n\
-         {audio}\n\
-         \n\
-         Appuyez sur Ctrl+C pour copier.",
-        "Timestamp (UTC): {now}\n\
-         Client: qdwc-session {version} (x64), {os}\n\
-         Server: {host} ({url})\n\n\
-         [Network]\n\
-         Transport: {path}, {encrypted}\n\
-         Round trip: {rtt}, losses: {loss}%, jitter: {jitter:.0} ms\n\
-         Received: {received}{available}\n\
-         Sent: {sent}{outgoing}\n\n\
-         [Video]\n\
-         Codec: {codec}, {decoder}{video_buffer}\n\
-         {screens}\n\
-         Keyframes requested: {plis}, retransmissions requested: {nacks}\n\n\
-         [Sound]\n\
-         {audio}\n\n\
-         Press Ctrl+C to copy.",
+    t!(
+        "quality.details",
         now = utc_now(),
         version = qdwc_core::VERSION,
         os = windows_version(),
         path = path_text(d),
         loss = decimal(format!("{:.1}", q.loss_percent)),
-        jitter = d.jitter_ms,
+        jitter = format!("{:.0}", d.jitter_ms),
         // All the transport, as the server's estimate counts it; the video is the screens'.
         received = q.total_kbps.map_or("?".into(), rate),
         // The cameras, the input, the clipboard; what this client's own congestion control
@@ -411,7 +344,7 @@ fn details(d: &Diagnostics, host: &str, url: &str) -> String {
             .outgoing_kbps
             .filter(|_| d.cameras.iter().any(|c| c.fps > 0.0))
             .map_or(String::new(), |kbps| {
-                trf!(" sur {} disponibles", " of {} available", rate(kbps))
+                t!("quality.available", rate = rate(kbps))
             }),
         codec = codec_text(d),
         decoder = decoder_text(d),
@@ -419,10 +352,12 @@ fn details(d: &Diagnostics, host: &str, url: &str) -> String {
         plis = d.plis,
         nacks = d.nacks,
         audio = audio_text(d),
-    )
-    .replace(
-        tr!(" : -\n", ": -\n"),
-        tr!(" : non disponible\n", ": not available\n"),
+        host,
+        url,
+        encrypted,
+        rtt,
+        available,
+        video_buffer,
     )
 }
 
@@ -545,11 +480,13 @@ pub fn show(owner: HWND, host: &str, url: &str) -> bool {
     let expanded = details(&d, host, url);
     *COPY_TEXT.lock().unwrap() = format!("{content}\n\n{expanded}");
 
-    let title = HSTRING::from(trf!("Connexion à {host}", "Connection to {host}"));
+    let title = HSTRING::from(t!("common.connection_to", host));
     let content = HSTRING::from(content);
     let expanded = HSTRING::from(expanded);
-    let copy = HSTRING::from(tr!("Copier les détails", "Copy details"));
-    let disconnect = HSTRING::from(tr!("Déconnecter", "Disconnect"));
+    let copy = HSTRING::from(t!("quality.copy"));
+    let disconnect = HSTRING::from(t!("quality.disconnect"));
+    let show = HSTRING::from(t!("common.show_details"));
+    let hide = HSTRING::from(t!("common.hide_details"));
     let buttons = [
         TASKDIALOG_BUTTON {
             nButtonID: COPY_BUTTON,
@@ -573,8 +510,8 @@ pub fn show(owner: HWND, host: &str, url: &str) -> bool {
         cButtons: buttons.len() as u32,
         pButtons: buttons.as_ptr(),
         pszExpandedInformation: PCWSTR(expanded.as_ptr()),
-        pszCollapsedControlText: trw!("Voir les détails", "Show details"),
-        pszExpandedControlText: trw!("Masquer les détails", "Hide details"),
+        pszCollapsedControlText: PCWSTR(show.as_ptr()),
+        pszExpandedControlText: PCWSTR(hide.as_ptr()),
         pfCallback: Some(callback),
         ..Default::default()
     };
