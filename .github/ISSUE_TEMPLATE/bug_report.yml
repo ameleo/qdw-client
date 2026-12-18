@@ -1,0 +1,24 @@
+name: Bug report
+description: Something does not work as described.
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Client version or commit, Windows version and build, GPU and driver, qemu-dbus-webrtc version, the guest's system, through a broker or not.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The client's log (stderr, with RUST_LOG=qdwc_session=debug) and the connection details (Ctrl+C in the window copies them). Remove the addresses and names you do not want to publish.
+      render: text

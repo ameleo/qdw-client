@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a branch makes its running checks pointless.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  # Smaller binaries, hence a smaller cache.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add clippy rustfmt
+      - name: Format
+        run: cargo fmt --all -- --check
+      # libwebrtc's download and the C++ of webrtc-sys take most of a cold build. The cache is
+      # only for the same third_party, so its files can get a fixed date: Cargo would otherwise
+      # take a fresh checkout for a change and build them again.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: windows-${{ hashFiles('third_party/**') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-${{ hashFiles('third_party/**') }}-
+      - name: Dates of the vendored crates
+        run: git ls-files -z third_party | xargs -0 touch -d 2020-01-01
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --workspace --locked --no-fail-fast
+
+  # Licenses that the GPL, version 3, allows, known vulnerabilities, and where crates come from.
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses advisories sources
+
+  # The shared core alone, to catch platform drift. macOS minutes are billed at ten times the
+  # Linux rate on a private repository: by hand only there.
+  macos-core:
+    if: ${{ !github.event.repository.private || github.event_name == 'workflow_dispatch' }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build the core
+        run: cargo build -p qdwc-core --locked

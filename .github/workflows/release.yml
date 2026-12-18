@@ -1,0 +1,77 @@
+name: Release
+
+# A tag v<version> builds the client for Windows and publishes it in a GitHub release. A pull
+# request that changes the packaging builds the archive too, without publishing it.
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - about.toml
+      - about.hbs
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+      - name: The tag is the workspace's version
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and "v$version" -ne $env:GITHUB_REF_NAME) { throw "tag $env:GITHUB_REF_NAME, workspace $version" }
+          "VERSION=$version" >> $env:GITHUB_ENV
+      - name: Client
+        run: cargo build --release --locked -p qdwc-session
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - name: Licenses of the crates
+        run: cargo about generate --locked --fail -m crates/qdwc-session/Cargo.toml -o THIRD-PARTY.html about.hbs
+      - name: Archive
+        run: |
+          $name = "qdw-client-$env:VERSION-x86_64-windows"
+          New-Item -ItemType Directory $name | Out-Null
+          Copy-Item target\release\qdwc-session.exe, LICENSE, README.md, CHANGELOG.md, THIRD-PARTY.html $name
+          # libwebrtc's own, with those of the libraries inside it.
+          $webrtc = Get-ChildItem target\release\build -Recurse -Filter LICENSE.md |
+            Where-Object FullName -Match 'livekit_webrtc' | Select-Object -First 1
+          if (-not $webrtc) { throw "libwebrtc's LICENSE.md not found" }
+          Copy-Item $webrtc.FullName "$name\THIRD-PARTY-libwebrtc.md"
+          Compress-Archive -Path $name -DestinationPath "$name.zip"
+          "$((Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower())  $name.zip" | Out-File "$name.zip.sha256" -Encoding ascii
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: '*.zip*'
+          if-no-files-found: error
+
+  publish:
+    if: github.ref_type == 'tag'
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # The notes: the version's section of CHANGELOG.md, which must have one.
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v v="$version" '$1 == "##" && $2 == v {on = 1; next} $1 == "##" {on = 0} on' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "no section for $version in CHANGELOG.md"; exit 1; }
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md ./*.zip ./*.sha256

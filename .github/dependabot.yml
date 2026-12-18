@@ -1,0 +1,24 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # The windows crates only build together, at the same release.
+      windows:
+        patterns:
+          - "windows"
+          - "windows-*"
+      # One pull request for the rest: each one takes a Windows build.
+      others:
+        patterns:
+          - "*"
+    ignore:
+      # Vendored and patched, see third_party/README.md.
+      - dependency-name: "libwebrtc"
+      - dependency-name: "webrtc-sys"
