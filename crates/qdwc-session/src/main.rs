@@ -35,8 +35,7 @@ mod settings;
 mod usb;
 mod window_state;
 
-use crate::language::trw;
-use qdwc_core::{tr, trf};
+use qdwc_core::t;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -236,9 +235,11 @@ fn step(text: &str) {
     let text = if attempt == 0 {
         text.to_string()
     } else {
-        trf!(
-            "Tentative {attempt} sur {RECONNECT_ATTEMPTS}\n{text}",
-            "Attempt {attempt} of {RECONNECT_ATTEMPTS}\n{text}"
+        t!(
+            "session.attempt",
+            attempt,
+            attempts = RECONNECT_ATTEMPTS,
+            text
         )
     };
     if let Some(connecting) = CONNECTING.lock().unwrap().as_ref() {
@@ -319,11 +320,11 @@ fn run() -> Result<()> {
     }
     // Another language than Windows', to try the interface in it.
     if all.first().is_some_and(|a| a == "--language") {
-        qdwc_core::locale::set_french(match all.get(1).map(String::as_str) {
-            Some("fr") => true,
-            Some("en") => false,
-            _ => anyhow::bail!("--language needs fr or en"),
-        });
+        anyhow::ensure!(
+            qdwc_core::locale::choose(all.get(1).map_or(&[], std::slice::from_ref)),
+            "--language needs one of: {}",
+            qdwc_core::locale::languages().join(", ")
+        );
         all.drain(..2);
     }
     match all.first().map(String::as_str) {
@@ -367,7 +368,7 @@ fn run() -> Result<()> {
         }
     }
     let url = signalling_url(&url.context(
-        "usage: qdwc-session [--language fr|en] [--no-cameras] [--usb id:VID:PID[#VID:PID]...] [--single-monitor] wss://host:port/vm/<uuid>/signal (or the VM's page, https://host:port/vm/<uuid>/, or a desktop's page on a broker, https://broker/portal/desktop/<uuid>/); qdwc-session qdwc://connect?broker=<origin>&vm=<uuid> (or server=<origin>); qdwc-session --register | --unregister",
+        "usage: qdwc-session [--language <code>] [--no-cameras] [--usb id:VID:PID[#VID:PID]...] [--single-monitor] wss://host:port/vm/<uuid>/signal (or the VM's page, https://host:port/vm/<uuid>/, or a desktop's page on a broker, https://broker/portal/desktop/<uuid>/); qdwc-session qdwc://connect?broker=<origin>&vm=<uuid> (or server=<origin>); qdwc-session --register | --unregister",
     )?);
     // The user's settings for this server; the command line's options on top.
     let _ = USB.set(Arc::new(usb::WindowsUsb::new(usb_rules.as_deref())?));
@@ -402,25 +403,25 @@ fn run() -> Result<()> {
             menu,
             MF_STRING,
             IDM_CONNECTION,
-            trw!("Qualité de la connexion…", "Connection quality…"),
+            &HSTRING::from(t!("window.quality")),
         );
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             IDM_DEVICES,
-            trw!("Périphériques USB…", "USB devices…"),
+            &HSTRING::from(t!("window.usb")),
         );
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             IDM_PRINTERS,
-            trw!("Imprimantes…", "Printers…"),
+            &HSTRING::from(t!("window.printers")),
         );
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             IDM_SETTINGS,
-            trw!("Paramètres…", "Settings…"),
+            &HSTRING::from(t!("window.settings")),
         );
     }
     // SAFETY: a timer on our own window, delivered to its message loop.
@@ -538,16 +539,8 @@ fn post(raw: isize, message: u32) {
 /// The session could not be opened, for no reason the user can act on; `details` says why.
 fn not_established(details: String) -> connecting::Failure {
     connecting::Failure {
-        main: tr!(
-            "La session n'a pas pu être établie",
-            "The session could not be established"
-        )
-        .to_string(),
-        message: tr!(
-            "Réessayez. Si le problème persiste, contactez votre administrateur.",
-            "Try again. If the problem persists, contact your administrator."
-        )
-        .to_string(),
+        main: t!("session.not_established").to_string(),
+        message: t!("session.try_again").to_string(),
         details,
     }
 }
@@ -675,9 +668,9 @@ fn sessions(runtime: &tokio::runtime::Runtime, url: &str, hwnd: isize) -> String
             ));
         }
         step(if restarting {
-            tr!("Le serveur redémarre…", "The server is restarting…")
+            t!("session.server_restarting")
         } else {
-            tr!("En attente du réseau…", "Waiting for the network…")
+            t!("session.waiting_for_network")
         });
         std::thread::sleep(RECONNECT_DELAY);
     }
@@ -727,97 +720,46 @@ fn explain(error: &anyhow::Error, host: &str, lost: bool) -> connecting::Failure
         message: message.to_string(),
         details: format!("{error:#}"),
     };
-    let cannot = trf!(
-        "Impossible de se connecter à {host}",
-        "Cannot connect to {host}"
-    );
+    let cannot = t!("session.cannot_connect", host);
     if lost {
         return failure(
-            trf!(
-                "La connexion à {host} a été perdue",
-                "The connection to {host} was lost"
-            ),
-            &trf!(
-                "La connexion n'a pas pu être rétablie après {RECONNECT_ATTEMPTS} tentatives. Vérifiez votre connexion réseau, puis reconnectez-vous.",
-                "The connection could not be restored after {RECONNECT_ATTEMPTS} attempts. Check your network connection, then connect again."
-            ),
+            t!("session.lost", host),
+            &t!("session.not_restored", attempts = RECONNECT_ATTEMPTS),
         );
     }
     if error.downcast_ref::<CertificateRefused>().is_some() {
         return failure(
-            trf!(
-                "Connexion à {host} annulée",
-                "Connection to {host} cancelled"
-            ),
-            tr!(
-                "Le certificat du serveur n'a pas été accepté. La connexion n'a pas été établie.",
-                "The server's certificate was not accepted. The connection was not established."
-            ),
+            t!("session.cancelled", host),
+            t!("session.certificate_refused"),
         );
     }
     if let Some(refused) = error.downcast_ref::<HttpRefused>() {
         let message = match refused.status {
             404 => {
-                tr!(
-                    "Ce poste de travail n'existe pas ou n'est plus disponible sur ce serveur. Vérifiez l'adresse, ou contactez votre administrateur.",
-                    "This desktop does not exist or is no longer available on this server. Check the address, or contact your administrator."
-                )
+                t!("session.no_such_desktop")
             }
             503 => {
-                tr!(
-                    "Ce poste de travail n'est pas disponible pour le moment. Il est peut-être arrêté ou en cours de démarrage. Réessayez dans quelques instants. Si le problème persiste, contactez votre administrateur.",
-                    "This desktop is not available at the moment. It may be stopped or starting. Try again in a few moments. If the problem persists, contact your administrator."
-                )
+                t!("session.desktop_unavailable")
             }
             401 | 403 => {
-                tr!(
-                    "Vous n'êtes pas autorisé à vous connecter à ce poste de travail. Contactez votre administrateur.",
-                    "You are not allowed to connect to this desktop. Contact your administrator."
-                )
+                t!("session.not_allowed")
             }
             _ => {
-                tr!(
-                    "Le serveur a refusé la connexion. Réessayez dans quelques instants. Si le problème persiste, contactez votre administrateur.",
-                    "The server refused the connection. Try again in a few moments. If the problem persists, contact your administrator."
-                )
+                t!("session.connection_refused")
             }
         };
         return failure(cannot, message);
     }
     if error.downcast_ref::<Unencrypted>().is_some() {
-        return failure(
-            cannot,
-            tr!(
-                "La connexion à ce serveur n'est pas chiffrée : vos identifiants ne lui sont pas envoyés. Utilisez son adresse en https://, ou contactez votre administrateur.",
-                "The connection to this server is not encrypted: your credentials are not sent to it. Use its https:// address, or contact your administrator."
-            ),
-        );
+        return failure(cannot, t!("session.not_encrypted"));
     }
     if error.downcast_ref::<Refused>().is_some() {
-        return failure(
-            cannot,
-            tr!(
-                "Le serveur a refusé la session. Si le problème persiste, contactez votre administrateur.",
-                "The server refused the session. If the problem persists, contact your administrator."
-            ),
-        );
+        return failure(cannot, t!("session.refused"));
     }
     if error.downcast_ref::<Unreachable>().is_some() {
-        return failure(
-            cannot,
-            tr!(
-                "Le serveur ne répond pas. Vérifiez votre connexion réseau et l'adresse du serveur, puis réessayez. Si le problème persiste, contactez votre administrateur.",
-                "The server does not respond. Check your network connection and the server's address, then try again. If the problem persists, contact your administrator."
-            ),
-        );
+        return failure(cannot, t!("session.unreachable"));
     }
-    failure(
-        cannot,
-        tr!(
-            "La session n'a pas pu être établie. Vérifiez votre connexion réseau, puis réessayez. Si le problème persiste, contactez votre administrateur.",
-            "The session could not be established. Check your network connection, then try again. If the problem persists, contact your administrator."
-        ),
-    )
+    failure(cannot, t!("session.failed"))
 }
 
 /// Why the server ended the session, for the user, in mstsc's words.
@@ -825,15 +767,9 @@ fn ended_notice(ending: qdwc_core::signalling::Ending) -> &'static str {
     use qdwc_core::signalling::Ending;
     match ending {
         Ending::TakenOver => {
-            tr!(
-                "Votre session à distance a été déconnectée, car une autre connexion à la session a été établie.",
-                "Your remote session was disconnected because another connection was made to the session."
-            )
+            t!("session.taken_over")
         }
-        Ending::Closed => tr!(
-            "Votre session à distance a pris fin.",
-            "Your remote session has ended."
-        ),
+        Ending::Closed => t!("session.closed"),
     }
 }
 
@@ -937,17 +873,14 @@ async fn broker_access(broker: &qdwc_core::broker::Broker, origin: &str) -> Resu
     let tokens = match tokens {
         Some(tokens) => tokens,
         None => {
-            step(tr!(
-                "Connectez-vous dans la fenêtre de votre navigateur…",
-                "Sign in in your browser window…"
-            ));
+            step(t!("session.sign_in_browser"));
             broker.sign_in(open_in_browser).await?
         }
     };
     credentials::remember_token(origin, &tokens.refresh);
     let access = tokens.access.clone();
     *BROKER_TOKENS.lock().unwrap() = Some(tokens);
-    step(tr!("Connexion au serveur…", "Connecting to the server…"));
+    step(t!("session.connecting"));
     Ok(access)
 }
 
@@ -981,7 +914,7 @@ async fn session(url: &str, hwnd: isize) -> Result<()> {
     // A certificate the user accepted before, then any accepted now.
     let server = server_of(url);
     let mut pinned: Vec<qdwc_core::tls::Fingerprint> = cert::pinned(&server).into_iter().collect();
-    step(tr!("Connexion au serveur…", "Connecting to the server…"));
+    step(t!("session.connecting"));
     let mut session = loop {
         // Each follows the settings while the session lasts (see `apply_settings`).
         let redirected = qdwc_core::signalling::Redirected {
@@ -1013,10 +946,7 @@ async fn session(url: &str, hwnd: isize) -> Result<()> {
         };
         match connected.await {
             Ok(session) => {
-                step(tr!(
-                    "Établissement de la session…",
-                    "Establishing the session…"
-                ));
+                step(t!("session.establishing"));
                 break session;
             }
             Err(e) => {
@@ -2038,11 +1968,7 @@ extern "system" fn window_proc(
             if let Some(connecting) = connecting {
                 let failure = match ended {
                     Some(ended) => connecting::Failure {
-                        main: tr!(
-                            "La session à distance a pris fin",
-                            "The remote session has ended"
-                        )
-                        .to_string(),
+                        main: t!("session.ended").to_string(),
                         message: ended,
                         details: status.clone(),
                     },

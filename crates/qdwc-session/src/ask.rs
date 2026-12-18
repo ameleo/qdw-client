@@ -3,7 +3,7 @@
 //! A line of text asked of the user: a small modal dialog, its template built in memory (the
 //! session has no resources), a prompt, an edit box, OK and Cancel.
 
-use qdwc_core::tr;
+use qdwc_core::t;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     DLGTEMPLATE, DialogBoxIndirectParamW, EndDialog, GWLP_USERDATA, GetDlgItemTextW,
@@ -117,7 +117,7 @@ pub fn ask(owner: HWND, title: &str, prompt: &str, ok: &str, initial: &str) -> O
         [193, 53, 50, 14],
         IDCANCEL.0 as u16,
         BUTTON,
-        tr!("Annuler", "Cancel"),
+        t!("common.cancel"),
     );
     let template = template.build();
     let mut state = State {
