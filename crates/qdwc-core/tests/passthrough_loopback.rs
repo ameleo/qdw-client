@@ -189,7 +189,8 @@ async fn loopback(mime: &str, fmtp: &str) -> Received {
 
 /// `SO_RCVBUF` of every UDP socket of this process. Windows has no API to list a process's
 /// sockets, but a SOCKET is a handle value: probing the handle range with `getsockopt` finds
-/// them, and fails harmlessly (WSAENOTSOCK) on everything else.
+/// them, and fails harmlessly (WSAENOTSOCK) on everything else. Only the open handles that may be
+/// sockets are asked: on Windows Server, Winsock takes about 0.1 s to refuse each other value.
 #[cfg(windows)]
 fn udp_receive_buffers() -> Vec<i32> {
     #[link(name = "ws2_32")]
@@ -202,6 +203,20 @@ fn udp_receive_buffers() -> Vec<i32> {
             optlen: *mut i32,
         ) -> i32;
     }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetHandleInformation(handle: usize, flags: *mut u32) -> i32;
+        fn GetFileType(handle: usize) -> u32;
+    }
+    /// What `GetFileType` says of sockets, as of pipes.
+    const FILE_TYPE_PIPE: u32 = 3;
+    let may_be_socket = |handle| {
+        let mut flags = 0;
+        // SAFETY: `flags` outlives the call; an invalid handle only makes the calls fail.
+        unsafe {
+            GetHandleInformation(handle, &mut flags) != 0 && GetFileType(handle) == FILE_TYPE_PIPE
+        }
+    };
     const SOL_SOCKET: i32 = 0xffff;
     const SO_RCVBUF: i32 = 0x1002;
     const SO_TYPE: i32 = 0x1008;
@@ -215,6 +230,7 @@ fn udp_receive_buffers() -> Vec<i32> {
     };
     (4..0x1_0000usize)
         .step_by(4)
+        .filter(|&h| may_be_socket(h))
         .filter(|&h| option(h, SO_TYPE) == Some(SOCK_DGRAM))
         .filter_map(|h| option(h, SO_RCVBUF))
         .collect()
