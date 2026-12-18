@@ -4,6 +4,8 @@
 //! remember the answer. Native task dialog, Windows' own certificate viewer, and accepted
 //! certificates pinned per server in the user's registry.
 
+use crate::language::trw;
+use qdwc_core::{tr, trf};
 use std::ffi::c_void;
 use std::sync::Mutex;
 
@@ -117,13 +119,15 @@ impl Certificate {
         String::from_utf16_lossy(&buffer[..(n as usize).saturating_sub(1)])
     }
 
-    /// Validity dates, day/month/year.
+    /// Validity dates: day/month/year in French, year-month-day in English, where the other
+    /// orders depend on the country.
     fn validity(&self) -> (String, String) {
         let date = |ft: FILETIME| {
             let mut st = SYSTEMTIME::default();
             // SAFETY: plain conversion between two structures.
             if unsafe { FileTimeToSystemTime(&ft, &mut st) }.is_ok() {
-                format!("{:02}/{:02}/{}", st.wDay, st.wMonth, st.wYear)
+                let (day, month, year) = (st.wDay, st.wMonth, st.wYear);
+                trf!("{day:02}/{month:02}/{year}", "{year}-{month:02}-{day:02}")
             } else {
                 "?".into()
             }
@@ -164,7 +168,7 @@ unsafe extern "system" fn callback(
                     CERTIFICATE_CONTEXT,
                     certificate.0 as *const c_void,
                     Some(dialog),
-                    w!("Certificat du serveur"),
+                    trw!("Certificat du serveur", "Server certificate"),
                     0,
                     std::ptr::null(),
                 );
@@ -179,15 +183,26 @@ unsafe extern "system" fn callback(
 /// Why the system refused the certificate, in words.
 fn reason_text(reason: &str) -> String {
     if reason.contains("UnknownIssuer") {
-        "Le certificat n'a pas été émis par une autorité de certification approuvée \
-         (certificat autosigné ou autorité inconnue de ce poste)."
-            .into()
+        tr!(
+            "Le certificat n'a pas été émis par une autorité de certification approuvée \
+         (certificat autosigné ou autorité inconnue de ce poste).",
+            "The certificate was not issued by a trusted certification authority (a self-signed \
+         certificate, or an authority this computer does not know)."
+        )
+        .into()
     } else if reason.contains("Expired") {
-        "Le certificat a expiré.".into()
+        tr!("Le certificat a expiré.", "The certificate has expired.").into()
     } else if reason.contains("NotValidForName") {
-        "Le nom du certificat ne correspond pas au nom de l'ordinateur distant.".into()
+        tr!(
+            "Le nom du certificat ne correspond pas au nom de l'ordinateur distant.",
+            "The name on the certificate does not match the name of the remote computer."
+        )
+        .into()
     } else {
-        format!("Le certificat a été refusé : {reason}.")
+        trf!(
+            "Le certificat a été refusé : {reason}.",
+            "The certificate was refused: {reason}."
+        )
     }
 }
 
@@ -202,21 +217,29 @@ pub fn ask(owner: HWND, host: &str, server: &str, untrusted: &UntrustedCertifica
     drop(certificate);
     *SHOWN.lock().unwrap() = Some(untrusted.der.clone());
 
-    let title = HSTRING::from(format!("Connexion à {host}"));
-    let content = HSTRING::from(format!(
+    let title = HSTRING::from(trf!("Connexion à {host}", "Connection to {host}"));
+    let content = HSTRING::from(trf!(
         "L'ordinateur distant n'a pas pu être authentifié en raison de problèmes avec son \
          certificat de sécurité. Il peut être dangereux de continuer.\n\n\
          Nom du certificat : {subject}\n\
          Erreur : {}",
+        "The remote computer could not be authenticated due to problems with its security \
+         certificate. It may be unsafe to proceed.\n\n\
+         Name on the certificate: {subject}\n\
+         Error: {}",
         reason_text(&untrusted.reason)
     ));
-    let details = HSTRING::from(format!(
+    let details = HSTRING::from(trf!(
         "Émis par : {issuer}\n\
          Valide du {from} au {until}\n\
          Empreinte SHA-256 :\n{}",
+        "Issued by: {issuer}\n\
+         Valid from {from} to {until}\n\
+         SHA-256 fingerprint:\n\
+         {}",
         fingerprint_text(&untrusted.fingerprint)
     ));
-    let view = HSTRING::from("Afficher le certificat");
+    let view = HSTRING::from(tr!("Afficher le certificat", "View certificate"));
     let buttons = [TASKDIALOG_BUTTON {
         nButtonID: VIEW_BUTTON,
         pszButtonText: PCWSTR(view.as_ptr()),
@@ -227,17 +250,21 @@ pub fn ask(owner: HWND, host: &str, server: &str, untrusted: &UntrustedCertifica
         dwFlags: TDF_EXPAND_FOOTER_AREA | TDF_ALLOW_DIALOG_CANCELLATION,
         dwCommonButtons: TDCBF_YES_BUTTON | TDCBF_NO_BUTTON,
         pszWindowTitle: PCWSTR(title.as_ptr()),
-        pszMainInstruction: w!(
-            "L'identité de l'ordinateur distant ne peut pas être vérifiée. Voulez-vous vous connecter quand même ?"
+        pszMainInstruction: trw!(
+            "L'identité de l'ordinateur distant ne peut pas être vérifiée. Voulez-vous vous connecter quand même ?",
+            "The identity of the remote computer cannot be verified. Do you want to connect anyway?"
         ),
         pszContent: PCWSTR(content.as_ptr()),
         cButtons: buttons.len() as u32,
         pButtons: buttons.as_ptr(),
         nDefaultButton: IDNO.0,
-        pszVerificationText: w!("Ne plus me demander pour les connexions à cet ordinateur"),
+        pszVerificationText: trw!(
+            "Ne plus me demander pour les connexions à cet ordinateur",
+            "Don't ask me again for connections to this computer"
+        ),
         pszExpandedInformation: PCWSTR(details.as_ptr()),
-        pszCollapsedControlText: w!("Voir les détails"),
-        pszExpandedControlText: w!("Masquer les détails"),
+        pszCollapsedControlText: trw!("Voir les détails", "Show details"),
+        pszExpandedControlText: trw!("Masquer les détails", "Hide details"),
         pfCallback: Some(callback),
         Anonymous1: windows::Win32::UI::Controls::TASKDIALOGCONFIG_0 {
             pszMainIcon: TD_WARNING_ICON,

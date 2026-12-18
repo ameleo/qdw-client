@@ -6,6 +6,7 @@
 
 use anyhow::{Context, Result};
 use qdwc_core::link::{Link, SCHEME, Through};
+use qdwc_core::{tr, trf};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ,
@@ -147,13 +148,22 @@ pub fn allowed(link: &Link) -> bool {
         .split_once("://")
         .map_or(link.origin.as_str(), |(_, h)| h);
     let identify = match link.through {
-        Through::Broker => "qui vous demandera peut-être de vous identifier",
-        Through::Server => "qui vous demandera votre nom d'utilisateur et votre mot de passe",
+        Through::Broker => tr!(
+            "qui vous demandera peut-être de vous identifier",
+            "which may ask you to sign in"
+        ),
+        Through::Server => tr!(
+            "qui vous demandera votre nom d'utilisateur et votre mot de passe",
+            "which will ask for your user name and password"
+        ),
     };
-    let text = format!(
+    let text = trf!(
         "Un lien demande d'ouvrir un bureau à distance sur {host}.\n\n\
          Le client se connectera à {}, {identify}.\n\n\
          Ne continuez que si vous connaissez ce service. Faire confiance à {host} ?",
+        "A link asks to open a remote desktop on {host}.\n\n\
+         The client will connect to {}, {identify}.\n\n\
+         Continue only if you know this service. Trust {host}?",
         link.origin
     );
     // SAFETY: plain strings that outlive the call; no owner window yet.

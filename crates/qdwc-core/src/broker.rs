@@ -15,6 +15,7 @@
 //!   once and for 30 seconds, for `/portal/desktop/<vm>/signal?ticket=…`;
 //! - `POST /api/client/revoke`, form-encoded `token`: signs out.
 
+use crate::tr;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
@@ -357,11 +358,18 @@ async fn callback(listener: &tokio::net::TcpListener, state: &str) -> Result<Str
         };
         let answer = answer_of(query, state);
         let page = match &answer {
-            Ok(_) => "Connexion réussie. Vous pouvez fermer cet onglet et revenir au bureau.",
-            Err(_) => "La connexion a échoué. Fermez cet onglet et réessayez.",
+            Ok(_) => tr!(
+                "Connexion réussie. Vous pouvez fermer cet onglet et revenir au bureau.",
+                "You are signed in. You can close this tab and go back to the desktop."
+            ),
+            Err(_) => tr!(
+                "La connexion a échoué. Fermez cet onglet et réessayez.",
+                "The sign-in failed. Close this tab and try again."
+            ),
         };
+        let language = tr!("fr", "en");
         let body = format!(
-            "<!DOCTYPE html><html lang=\"fr\"><head><meta charset=\"utf-8\"><title>qdwc</title></head>\
+            "<!DOCTYPE html><html lang=\"{language}\"><head><meta charset=\"utf-8\"><title>qdwc</title></head>\
              <body style=\"font-family:'Segoe UI',sans-serif;margin:3em\"><p>{page}</p></body></html>"
         );
         let response = format!(

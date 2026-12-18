@@ -4,6 +4,7 @@
 //! with "Remember me", the remembered ones kept in the Credential Manager (a generic
 //! credential per server, the password encrypted for the Windows user by the system).
 
+use qdwc_core::trf;
 use std::ffi::c_void;
 
 use qdwc_core::signalling::{Account, Login};
@@ -135,11 +136,15 @@ pub fn ask(
     previous: Option<&Account>,
     session: HWND,
 ) -> Option<Account> {
-    let caption = HSTRING::from(format!("Connexion à {host}"));
+    let caption = HSTRING::from(trf!("Connexion à {host}", "Connection to {host}"));
     let message = HSTRING::from(match login {
-        Login::Required => format!("Entrez vos informations d'identification pour {host}."),
-        Login::Wrong => format!(
-            "Le nom d'utilisateur ou le mot de passe est incorrect. Entrez à nouveau vos informations d'identification pour {host}."
+        Login::Required => trf!(
+            "Entrez vos informations d'identification pour {host}.",
+            "Enter your credentials for {host}."
+        ),
+        Login::Wrong => trf!(
+            "Le nom d'utilisateur ou le mot de passe est incorrect. Entrez à nouveau vos informations d'identification pour {host}.",
+            "The user name or password is incorrect. Enter your credentials for {host} again."
         ),
     });
     // Windows' credentials window centres itself over its parent: the session window once it

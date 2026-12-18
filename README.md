@@ -41,6 +41,7 @@ Status: **early development**.
 | | Connection details | ✅ | ⬜ | ⬜ | network, rates, codec, latency per screen |
 | | Per-monitor DPI | ✅ | ⬜ | ⬜ | |
 | | Settings | ✅ | ⬜ | ⬜ | redirections, all off by default, applied live |
+| | English and French | ✅ | ⬜ | ⬜ | Windows' display language |
 | Packaging | Microsoft Store package | ⬜ | – | – | |
 
 ## Layout
