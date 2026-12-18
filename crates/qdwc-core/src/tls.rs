@@ -131,7 +131,7 @@ impl ServerCertVerifier for Verifier {
 /// A TLS configuration that trusts what the system trusts, plus the `pinned` certificates. A
 /// certificate refused during the handshake is left in the returned slot.
 pub fn client_config(pinned: &[Fingerprint]) -> Result<(ClientConfig, RefusedSlot), rustls::Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let refused = Arc::new(Mutex::new(None));
     let verifier = Verifier {
         system: rustls_platform_verifier::Verifier::new(provider.clone())?,
@@ -200,7 +200,7 @@ impl ServerCertVerifier for AnyCertificate {
 /// The TLS configuration for `ipps://` printers: encrypted, any certificate accepted, as a
 /// computer printing to them on its own network does.
 pub fn printer_config() -> Result<ClientConfig, rustls::Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     Ok(ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()?
         .dangerous()
@@ -211,6 +211,16 @@ pub fn printer_config() -> Result<ClientConfig, rustls::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Recorded signalling must not be readable by a later quantum computer.
+    #[test]
+    fn the_post_quantum_key_exchange_comes_first() {
+        let (config, _) = client_config(&[]).unwrap();
+        assert_eq!(
+            config.crypto_provider().kx_groups[0].name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
+    }
 
     #[test]
     fn fingerprint_as_windows_shows_it() {
