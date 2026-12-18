@@ -38,7 +38,7 @@ jobs:
       # libwebrtc's download and the C++ of webrtc-sys take most of a cold build. The cache is
       # only for the same third_party, so its files can get a fixed date: Cargo would otherwise
       # take a fresh checkout for a change and build them again.
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
