@@ -146,11 +146,12 @@ static SHOWN: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 
 unsafe extern "system" fn callback(
     dialog: HWND,
-    notification: TASKDIALOG_NOTIFICATIONS,
+    notification: u32,
     wparam: WPARAM,
     _lparam: LPARAM,
     _data: isize,
 ) -> HRESULT {
+    let notification = TASKDIALOG_NOTIFICATIONS(notification as i32);
     if notification == TDN_CREATED {
         crate::centre::over_owner(dialog);
     }

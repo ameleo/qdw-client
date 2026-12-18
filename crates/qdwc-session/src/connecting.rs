@@ -109,11 +109,12 @@ struct Shown {
 
 unsafe extern "system" fn callback(
     window: HWND,
-    notification: TASKDIALOG_NOTIFICATIONS,
+    notification: u32,
     wparam: WPARAM,
     _lparam: LPARAM,
     data: isize,
 ) -> HRESULT {
+    let notification = TASKDIALOG_NOTIFICATIONS(notification as i32);
     // SAFETY: `data` is the `Shown` that `show` keeps alive while the window exists.
     let shown = unsafe { &mut *(data as *mut Shown) };
     let connecting = shown.connecting.clone();

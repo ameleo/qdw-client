@@ -63,11 +63,12 @@ pub fn place(window: HWND, of: Option<HWND>) {
 /// either.
 pub unsafe extern "system" fn task_dialog(
     window: HWND,
-    notification: TASKDIALOG_NOTIFICATIONS,
+    notification: u32,
     _wparam: WPARAM,
     _lparam: LPARAM,
     data: isize,
 ) -> HRESULT {
+    let notification = TASKDIALOG_NOTIFICATIONS(notification as i32);
     if notification == TDN_CREATED {
         let of = if data != 0 {
             Some(HWND(data as *mut _))

@@ -32,18 +32,18 @@ fn trust_key(link: &Link) -> &'static str {
 }
 
 /// The scheme's key among the user's classes.
-fn scheme_key() -> HSTRING {
-    HSTRING::from(format!("Software\\Classes\\{SCHEME}"))
+fn scheme_key() -> String {
+    format!("Software\\Classes\\{SCHEME}")
 }
 
 /// Opens or creates `path` under HKCU; the caller closes it.
-fn create(path: &HSTRING) -> Result<HKEY> {
+fn create(path: &str) -> Result<HKEY> {
     let mut key = HKEY::default();
     // SAFETY: a key under HKCU, returned to the caller to close.
     unsafe {
         RegCreateKeyExW(
             HKEY_CURRENT_USER,
-            path,
+            &HSTRING::from(path),
             None,
             None,
             REG_OPTION_NON_VOLATILE,
@@ -59,7 +59,7 @@ fn create(path: &HSTRING) -> Result<HKEY> {
 }
 
 /// Sets the string `value` (the key's default when `name` is empty) of the key at `path`.
-fn set_string(path: &HSTRING, name: &str, value: &str) -> Result<()> {
+fn set_string(path: &str, name: &str, value: &str) -> Result<()> {
     let key = create(path)?;
     let text: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
     // SAFETY: an open key, closed right after; the data is `text`, read as bytes.
@@ -81,13 +81,9 @@ pub fn register() -> Result<()> {
     let root = scheme_key();
     set_string(&root, "", "URL:qdwc")?;
     set_string(&root, "URL Protocol", "")?;
+    set_string(&format!("{root}\\DefaultIcon"), "", &format!("\"{exe}\",0"))?;
     set_string(
-        &HSTRING::from(format!("{root}\\DefaultIcon")),
-        "",
-        &format!("\"{exe}\",0"),
-    )?;
-    set_string(
-        &HSTRING::from(format!("{root}\\shell\\open\\command")),
+        &format!("{root}\\shell\\open\\command"),
         "",
         &format!("\"{exe}\" \"%1\""),
     )?;
@@ -99,7 +95,7 @@ pub fn register() -> Result<()> {
 /// Removes the user's registration of the `qdwc:` scheme.
 pub fn unregister() -> Result<()> {
     // SAFETY: a plain call on a key under HKCU.
-    let result = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &scheme_key()) };
+    let result = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(scheme_key())) };
     if result != ERROR_SUCCESS && result != ERROR_FILE_NOT_FOUND {
         return result.ok().context("cannot remove the qdwc: scheme");
     }
@@ -128,7 +124,7 @@ fn trusted(key: &str, origin: &str) -> bool {
 }
 
 fn trust(key: &str, origin: &str) {
-    let Ok(key) = create(&HSTRING::from(key)) else {
+    let Ok(key) = create(key) else {
         return;
     };
     let one = 1u32.to_le_bytes();
