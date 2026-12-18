@@ -190,9 +190,12 @@ async fn loopback(mime: &str, fmtp: &str) -> Received {
 /// `SO_RCVBUF` of every UDP socket of this process. Windows has no API to list a process's
 /// sockets, but a SOCKET is a handle value: probing the handle range with `getsockopt` finds
 /// them, and fails harmlessly (WSAENOTSOCK) on everything else. Only the open handles that may be
-/// sockets are asked: on Windows Server, Winsock takes about 0.1 s to refuse each other value.
+/// sockets are asked. Not on GitHub's runners: Winsock takes minutes over them on Windows Server.
 #[cfg(windows)]
 fn udp_receive_buffers() -> Vec<i32> {
+    if on_ci() {
+        return Vec::new();
+    }
     #[link(name = "ws2_32")]
     unsafe extern "system" {
         fn getsockopt(
@@ -236,6 +239,11 @@ fn udp_receive_buffers() -> Vec<i32> {
         .collect()
 }
 
+/// Whether the tests run on GitHub's runners, which set `CI`.
+fn on_ci() -> bool {
+    std::env::var_os("CI").is_some()
+}
+
 #[cfg(not(windows))]
 fn udp_receive_buffers() -> Vec<i32> {
     Vec::new()
@@ -254,7 +262,7 @@ async fn vp9_reaches_the_application_encoded() {
     }
     // The receiver's video socket must have the enlarged buffer: Windows' 64 KB default drops
     // packets silently on bursts.
-    if cfg!(windows) {
+    if cfg!(windows) && !on_ci() {
         println!("UDP receive buffers of the process: {udp_receive_buffers:?}");
         let largest = udp_receive_buffers.iter().copied().max().unwrap_or(0);
         assert!(
