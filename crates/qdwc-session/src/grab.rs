@@ -14,6 +14,7 @@
 //!   guest says its pointer is (`PointerUpdate.position`): drawn by the system, in hardware,
 //!   where the guest's is, and never wandering off the window.
 
+use qdwc_core::tr;
 use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,11 +38,6 @@ pub const MOTION_TIMER: usize = 2;
 /// How often gathered moves go: a mouse polled at 1 kHz would send a message per
 /// millisecond; this is under a frame at 120 Hz.
 const MOTION_PERIOD_MS: u32 = 8;
-
-/// What the window title says while the client holds the pointer.
-const HOLDING: &str = " — Ctrl+Alt pour libérer la souris";
-/// And while the guest takes relative moves but the client does not hold the pointer.
-const CLICK: &str = " — Cliquez dans la fenêtre pour utiliser la souris";
 
 /// Whether the guest takes the pointer by relative moves.
 static RELATIVE: AtomicBool = AtomicBool::new(false);
@@ -320,8 +316,15 @@ fn title(hwnd: HWND) {
         String::from_utf16_lossy(&text[..n.max(0) as usize])
     });
     let hint = match (relative(), held()) {
-        (true, true) => HOLDING,
-        (true, false) => CLICK,
+        (true, true) => tr!(
+            " — Ctrl+Alt pour libérer la souris",
+            " — Ctrl+Alt to release the mouse"
+        ),
+        // The guest takes relative moves but the client does not hold the pointer.
+        (true, false) => tr!(
+            " — Cliquez dans la fenêtre pour utiliser la souris",
+            " — Click in the window to use the mouse"
+        ),
         _ => "",
     };
     let text = format!("{plain}{hint}");
