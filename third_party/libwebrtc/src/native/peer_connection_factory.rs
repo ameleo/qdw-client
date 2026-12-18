@@ -11,6 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Modified by Ameleo: receiver options (pass-through codecs, 4:4:4 flags, video receive buffer). See third_party/README.md.
 
 use std::sync::Arc;
 
@@ -77,6 +79,43 @@ impl PeerConnectionFactory {
         let sys_handle = sys_pcf::ffi::create_peer_connection_factory_with_options(
             zero_playout_delay,
             enable_warp,
+        );
+        Self { sys_handle }
+    }
+
+    pub fn with_receiver_options(
+        zero_playout_delay: bool,
+        enable_warp: bool,
+        receiver: &crate::peer_connection_factory::ReceiverOptions,
+    ) -> Self {
+        use crate::video_frame::EncodedVideoCodec as C;
+        // Bit positions follow livekit::EncodedVideoCodec in webrtc-sys: the
+        // pass-through codecs in the low 16 bits, those decoded in 4:4:4 by the
+        // application 16 bits higher (livekit::PassthroughFullChromaBit).
+        let bit = |codec: &C| match codec {
+            C::H264 => 0,
+            C::H265 => 1,
+            C::VP8 => 2,
+            C::VP9 => 3,
+            C::AV1 => 4,
+        };
+        let mask = receiver
+            .passthrough_codecs
+            .iter()
+            .fold(0u32, |mask, codec| mask | 1 << bit(codec))
+            | receiver
+                .full_chroma_codecs
+                .iter()
+                .fold(0u32, |mask, codec| mask | 1 << (16 + bit(codec)));
+        ensure_log_sink();
+        let receive_buffer = receiver
+            .video_receive_buffer_bytes
+            .map_or(0, |b| b.min(i32::MAX as u32) as i32);
+        let sys_handle = sys_pcf::ffi::create_peer_connection_factory_with_receiver_options(
+            zero_playout_delay,
+            enable_warp,
+            mask,
+            receive_buffer,
         );
         Self { sys_handle }
     }

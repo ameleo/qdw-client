@@ -12,12 +12,15 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * Modified by Ameleo: pass-through video decoding (encoded buffer accessors). See third_party/README.md.
  */
 
 #include "livekit/video_frame_buffer.h"
 
 #include "api/make_ref_counted.h"
 #include "livekit/dmabuf_video_frame_buffer.h"
+#include "livekit/encoded_video_frame_buffer.h"
 
 namespace livekit_ffi {
 
@@ -375,6 +378,46 @@ int native_buffer_to_dmabuf_fd(
   auto* dmabuf =
       livekit::DmaBufVideoFrameBuffer::FromNative(buffer->get().get());
   return dmabuf ? dmabuf->dmabuf_fd() : -1;
+}
+
+int native_buffer_encoded_codec(
+    const std::unique_ptr<VideoFrameBuffer>& buffer) {
+  auto* encoded =
+      livekit::EncodedVideoFrameBuffer::FromNative(buffer->get().get());
+  return encoded ? static_cast<int>(encoded->codec()) : -1;
+}
+
+bool native_buffer_encoded_is_keyframe(
+    const std::unique_ptr<VideoFrameBuffer>& buffer) {
+  auto* encoded =
+      livekit::EncodedVideoFrameBuffer::FromNative(buffer->get().get());
+  return encoded &&
+         encoded->frame_type() == livekit::EncodedFrameType::kKey;
+}
+
+rust::Slice<const uint8_t> native_buffer_encoded_data(
+    const std::unique_ptr<VideoFrameBuffer>& buffer) {
+  auto* encoded =
+      livekit::EncodedVideoFrameBuffer::FromNative(buffer->get().get());
+  if (!encoded)
+    return {};
+  return {encoded->payload_data(), encoded->payload_size()};
+}
+
+void native_buffer_request_keyframe(
+    const std::unique_ptr<VideoFrameBuffer>& buffer) {
+  auto* encoded =
+      livekit::EncodedVideoFrameBuffer::FromNative(buffer->get().get());
+  if (encoded)
+    encoded->request_keyframe();
+}
+
+void native_buffer_decode_in_software(
+    const std::unique_ptr<VideoFrameBuffer>& buffer) {
+  auto* encoded =
+      livekit::EncodedVideoFrameBuffer::FromNative(buffer->get().get());
+  if (encoded)
+    encoded->decode_in_software();
 }
 
 #ifndef __APPLE__

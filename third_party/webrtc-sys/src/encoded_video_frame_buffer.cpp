@@ -12,6 +12,8 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * Modified by Ameleo: pass-through video decoding (keyframe request and software decoding flags). See third_party/README.md.
  */
 
 #include "livekit/encoded_video_frame_buffer.h"
@@ -45,14 +47,16 @@ EncodedVideoFrameBuffer::EncodedVideoFrameBuffer(
     EncodedFrameType frame_type,
     webrtc::scoped_refptr<webrtc::EncodedImageBuffer> payload,
     std::shared_ptr<std::atomic<bool>> keyframe_request_flag,
-    std::shared_ptr<EncodedRateControlState> rate_control_state)
+    std::shared_ptr<EncodedRateControlState> rate_control_state,
+    std::shared_ptr<std::atomic<bool>> software_flag)
     : width_(width),
       height_(height),
       codec_(codec),
       frame_type_(frame_type),
       payload_(std::move(payload)),
       keyframe_request_flag_(std::move(keyframe_request_flag)),
-      rate_control_state_(std::move(rate_control_state)) {}
+      rate_control_state_(std::move(rate_control_state)),
+      software_flag_(std::move(software_flag)) {}
 
 webrtc::VideoFrameBuffer::Type EncodedVideoFrameBuffer::type() const {
   return Type::kNative;
@@ -101,6 +105,12 @@ EncodedVideoFrameBuffer::CropAndScale(int /* offset_x */,
 void EncodedVideoFrameBuffer::request_keyframe() const {
   if (keyframe_request_flag_) {
     keyframe_request_flag_->store(true, std::memory_order_relaxed);
+  }
+}
+
+void EncodedVideoFrameBuffer::decode_in_software() const {
+  if (software_flag_) {
+    software_flag_->store(true, std::memory_order_relaxed);
   }
 }
 

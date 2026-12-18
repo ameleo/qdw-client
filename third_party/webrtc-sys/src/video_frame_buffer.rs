@@ -11,6 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Modified by Ameleo: pass-through video decoding (encoded buffer accessors). See third_party/README.md.
 
 use crate::impl_thread_safety;
 
@@ -176,6 +178,24 @@ pub mod ffi {
         /// Returns the DMA-BUF fd backing this buffer, or `-1` if this buffer
         /// is not DMA-BUF backed.
         fn native_buffer_to_dmabuf_fd(buffer: &UniquePtr<VideoFrameBuffer>) -> i32;
+
+        /// Codec of the encoded access unit carried by this buffer (the
+        /// `livekit::EncodedVideoCodec` value: 0 H.264, 1 H.265, 2 VP8,
+        /// 3 VP9, 4 AV1), or `-1` if the buffer is not an encoded one. Set by
+        /// the pass-through video decoder.
+        fn native_buffer_encoded_codec(buffer: &UniquePtr<VideoFrameBuffer>) -> i32;
+        /// Whether the encoded access unit is a keyframe. `false` if the
+        /// buffer is not an encoded one.
+        fn native_buffer_encoded_is_keyframe(buffer: &UniquePtr<VideoFrameBuffer>) -> bool;
+        /// The encoded access unit, empty if the buffer is not an encoded one.
+        fn native_buffer_encoded_data(buffer: &UniquePtr<VideoFrameBuffer>) -> &[u8];
+        /// Asks the pass-through decoder that produced this buffer to make
+        /// libwebrtc request a keyframe. No-op for other buffers.
+        fn native_buffer_request_keyframe(buffer: &UniquePtr<VideoFrameBuffer>);
+        /// Asks the pass-through decoder that produced this buffer to decode
+        /// its stream with libwebrtc's software decoder from the next
+        /// keyframe on. No-op for other buffers.
+        fn native_buffer_decode_in_software(buffer: &UniquePtr<VideoFrameBuffer>);
 
         unsafe fn yuv_to_vfb(yuv: *const PlanarYuvBuffer) -> *const VideoFrameBuffer;
         unsafe fn biyuv_to_vfb(yuv: *const BiplanarYuvBuffer) -> *const VideoFrameBuffer;

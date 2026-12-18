@@ -12,6 +12,8 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * Modified by Ameleo: pass-through video decoding (keyframe request and software decoding flags). See third_party/README.md.
  */
 
 #pragma once
@@ -71,7 +73,8 @@ class EncodedVideoFrameBuffer : public webrtc::VideoFrameBuffer {
       EncodedFrameType frame_type,
       webrtc::scoped_refptr<webrtc::EncodedImageBuffer> payload,
       std::shared_ptr<std::atomic<bool>> keyframe_request_flag = nullptr,
-      std::shared_ptr<EncodedRateControlState> rate_control_state = nullptr);
+      std::shared_ptr<EncodedRateControlState> rate_control_state = nullptr,
+      std::shared_ptr<std::atomic<bool>> software_flag = nullptr);
   ~EncodedVideoFrameBuffer() override = default;
 
   Type type() const override;
@@ -111,6 +114,11 @@ class EncodedVideoFrameBuffer : public webrtc::VideoFrameBuffer {
   // Asks the capture side to produce a keyframe (e.g. on PLI/FIR).
   void request_keyframe() const;
 
+  // Asks the pass-through decoder that produced this frame to decode its
+  // stream with libwebrtc's software decoder from the next keyframe on, for a
+  // stream the application cannot decode. No-op for other buffers.
+  void decode_in_software() const;
+
   // Updates the capture side with the latest encoder rate-control target.
   void set_rate_control_request(uint64_t target_bitrate_bps,
                                 double framerate_fps) const;
@@ -125,6 +133,7 @@ class EncodedVideoFrameBuffer : public webrtc::VideoFrameBuffer {
   webrtc::scoped_refptr<webrtc::EncodedImageBuffer> payload_;
   std::shared_ptr<std::atomic<bool>> keyframe_request_flag_;
   std::shared_ptr<EncodedRateControlState> rate_control_state_;
+  std::shared_ptr<std::atomic<bool>> software_flag_;
   const void* stream_id_ = nullptr;
   uint64_t sequence_number_ = 0;
 };

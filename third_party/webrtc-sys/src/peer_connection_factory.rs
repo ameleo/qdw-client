@@ -11,6 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Modified by Ameleo: receiver options (pass-through codecs, 4:4:4 flags, video receive buffer). See third_party/README.md.
 
 pub use cxx::SharedPtr;
 
@@ -94,6 +96,15 @@ pub mod ffi {
         fn create_peer_connection_factory_with_options(
             zero_playout_delay: bool,
             enable_warp: bool,
+        ) -> SharedPtr<PeerConnectionFactory>;
+        fn create_peer_connection_factory_with_receiver_options(
+            zero_playout_delay: bool,
+            enable_warp: bool,
+            /// Bit `1 << c` for each `livekit::EncodedVideoCodec` value `c`
+            /// whose frames reach the sinks still encoded.
+            passthrough_video_codecs: u32,
+            /// Receive buffer of the video RTP sockets, 0 for the default.
+            video_receive_buffer_bytes: i32,
         ) -> SharedPtr<PeerConnectionFactory>;
 
         fn zero_playout_delay_enabled(self: &PeerConnectionFactory) -> bool;

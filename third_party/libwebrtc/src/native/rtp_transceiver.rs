@@ -11,6 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Modified by Ameleo: RtpTransceiver::set_direction. See third_party/README.md.
 
 use cxx::SharedPtr;
 use webrtc_sys::{rtc_error as sys_err, rtp_transceiver as sys_rt, webrtc as sys_webrtc};
@@ -76,6 +78,12 @@ impl RtpTransceiver {
 
     pub fn direction(&self) -> RtpTransceiverDirection {
         self.sys_handle.direction().into()
+    }
+
+    pub fn set_direction(&self, direction: RtpTransceiverDirection) -> Result<(), RtcError> {
+        self.sys_handle
+            .set_direction(direction.into())
+            .map_err(|e| unsafe { sys_err::ffi::RtcError::from(e.what()).into() })
     }
 
     pub fn sender(&self) -> rtp_sender::RtpSender {

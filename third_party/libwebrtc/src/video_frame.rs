@@ -11,6 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Modified by Ameleo: pass-through video decoding (NativeBuffer::encoded, request_keyframe, decode_in_software). See third_party/README.md.
 
 use std::fmt::Debug;
 
@@ -590,7 +592,42 @@ pub mod native {
         YUV420M = 1,
     }
 
+    /// An encoded access unit delivered by the pass-through video decoder,
+    /// borrowed from its buffer.
+    #[derive(Debug, Clone, Copy)]
+    pub struct EncodedAccessUnit<'a> {
+        pub codec: super::EncodedVideoCodec,
+        pub keyframe: bool,
+        /// The complete access unit, in the RTP depacketizer's output format
+        /// (Annex B start codes for H.264 and H.265).
+        pub data: &'a [u8],
+    }
+
     impl NativeBuffer {
+        /// The encoded access unit this buffer carries, when the peer
+        /// connection factory was created with pass-through video decoding;
+        /// `None` for any other native buffer.
+        pub fn encoded(&self) -> Option<EncodedAccessUnit<'_>> {
+            self.handle.encoded()
+        }
+
+        /// Asks for a keyframe: the next delta frame is refused by the
+        /// pass-through decoder, which makes libwebrtc send a PLI. Call it when
+        /// the application decoder fails on this frame. No-op for other
+        /// native buffers.
+        pub fn request_keyframe(&self) {
+            self.handle.request_keyframe()
+        }
+
+        /// Asks the pass-through decoder to decode this stream with
+        /// libwebrtc's own software decoder from the next keyframe on (one is
+        /// asked for): the stream then arrives as decoded pictures. For a
+        /// stream the application cannot decode, such as a profile its
+        /// hardware lacks. No-op for other native buffers.
+        pub fn decode_in_software(&self) {
+            self.handle.decode_in_software()
+        }
+
         /// Creates a `NativeBuffer` from a `CVPixelBufferRef` pointer.
         ///
         /// This function does not bump the reference count of the pixel buffer.

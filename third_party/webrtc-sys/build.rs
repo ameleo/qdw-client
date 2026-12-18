@@ -11,6 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Modified by Ameleo: builds the pass-through video decoder, no NVIDIA codecs. See third_party/README.md.
 
 use std::path::Path;
 use std::path::PathBuf;
@@ -87,6 +89,7 @@ fn main() {
         "src/encoded_video_frame_buffer.cpp",
         "src/video_encoder_factory.cpp",
         "src/passthrough_video_encoder.cpp",
+        "src/passthrough_video_decoder.cpp",
         "src/video_decoder_factory.cpp",
         "src/synthetic_audio_device.cpp",
         "src/adm_proxy.cpp",

@@ -12,6 +12,8 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * Modified by Ameleo: receiver options (pass-through codecs, 4:4:4 flags, video receive buffer). See third_party/README.md.
  */
 
 #pragma once
@@ -51,6 +53,16 @@ class PeerConnectionFactory {
   PeerConnectionFactory(std::shared_ptr<RtcRuntime> rtc_runtime,
                         bool zero_playout_delay,
                         bool enable_warp);
+  // `passthrough_video_codecs`: a livekit::PassthroughCodecBit mask; frames
+  // of those codecs reach the sinks still encoded (see
+  // livekit/passthrough_video_decoder.h). 0 keeps libwebrtc's decoders.
+  // `video_receive_buffer_bytes`: receive buffer of the video RTP sockets
+  // (WebRTC-ReceiveBufferSize, 10 000 to 10 000 000); 0 keeps the default.
+  PeerConnectionFactory(std::shared_ptr<RtcRuntime> rtc_runtime,
+                        bool zero_playout_delay,
+                        bool enable_warp,
+                        uint32_t passthrough_video_codecs,
+                        int video_receive_buffer_bytes);
   ~PeerConnectionFactory();
 
   std::shared_ptr<PeerConnection> create_peer_connection(
@@ -104,4 +116,10 @@ create_peer_connection_factory_with_zero_playout_delay();
 std::shared_ptr<PeerConnectionFactory>
 create_peer_connection_factory_with_options(bool zero_playout_delay,
                                             bool enable_warp);
+std::shared_ptr<PeerConnectionFactory>
+create_peer_connection_factory_with_receiver_options(
+    bool zero_playout_delay,
+    bool enable_warp,
+    uint32_t passthrough_video_codecs,
+    int video_receive_buffer_bytes);
 }  // namespace livekit_ffi

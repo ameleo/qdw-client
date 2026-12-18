@@ -11,6 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Modified by Ameleo: RtpTransceiver::set_direction. See third_party/README.md.
 
 use std::fmt::Debug;
 
@@ -54,6 +56,12 @@ impl RtpTransceiver {
 
     pub fn direction(&self) -> RtpTransceiverDirection {
         self.handle.direction()
+    }
+
+    /// The direction this side wants, used by the next offer or answer: a transceiver the
+    /// remote offer made receive-only can send in the answer, without renegotiating.
+    pub fn set_direction(&self, direction: RtpTransceiverDirection) -> Result<(), RtcError> {
+        self.handle.set_direction(direction)
     }
 
     pub fn sender(&self) -> RtpSender {

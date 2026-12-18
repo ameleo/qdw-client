@@ -14,6 +14,53 @@ The first commit that adds a directory holds the crate unmodified, but for the N
 out (see below); every change after it is ours and is listed here. Each upstream file we changed also says so in its licence header ("Modified by
 Ameleo"), as section 4(b) of the Apache License asks; the files we added carry our own copyright.
 
+### Pass-through video decoding (`webrtc-sys`, `libwebrtc`)
+
+The receive-side mirror of LiveKit's pre-encoded publishing: libwebrtc keeps the whole receive
+path (jitter buffer, NACK, RTX, FEC, frame assembly) but hands every complete access unit of the
+selected codecs to the video sinks instead of decoding it, so the application decodes with the
+decoder of its choice (hardware, zero-copy, 4:4:4). Codecs left out keep libwebrtc's decoders.
+
+- `webrtc-sys/include/livekit/passthrough_video_decoder.h`, `src/passthrough_video_decoder.cpp`
+  (new): `PassthroughVideoDecoder` wraps each access unit in an `EncodedVideoFrameBuffer`;
+  `PassthroughVideoDecoderFactory` advertises the profiles of the selected codecs the
+  application can show (VP9 0 and 1, AV1 Main and High, H.265 Main, and its Range Extensions only
+  with the application's `PassthroughFullChromaBit` flag, H.264 up to High 4:4:4 Predictive) and
+  delegates other codecs to LiveKit's factory. The 4:4:4 profiles come first, as a preference.
+  VP9 2 and 3 and H.265 Main 10 are left out: their 10-bit pictures cannot be drawn. A keyframe request from the
+  application makes the next delta frame fail, so libwebrtc sends a PLI. Each decoder also holds
+  libwebrtc's software decoder for its codec: when the application asks for it (a stream its
+  hardware cannot decode, such as 4:4:4), the stream goes to that decoder from the next keyframe
+  and arrives decoded.
+- `webrtc-sys` `EncodedVideoFrameBuffer`: a shared flag and `decode_in_software()`, as for
+  keyframe requests.
+- `webrtc-sys/build.rs`: compiles the new source.
+- `webrtc-sys` `PeerConnectionFactory`: a `passthrough_video_codecs` mask constructor argument,
+  the codecs in its low 16 bits and their full-chroma flags 16 bits higher.
+- `webrtc-sys` `video_frame_buffer`: `native_buffer_encoded_codec`, `_is_keyframe`, `_data`,
+  `native_buffer_request_keyframe` and `native_buffer_decode_in_software`.
+- `libwebrtc`: `NativeBuffer::encoded` returning an `EncodedAccessUnit`,
+  `NativeBuffer::request_keyframe` and `NativeBuffer::decode_in_software`.
+
+### Transceiver direction and track removal (`webrtc-sys`, `libwebrtc`)
+
+- `RtpTransceiver::set_direction`, over `webrtc-sys`'s existing binding: the client sends its
+  cameras on transceivers the server's offer made receive-only, set to send before answering.
+- `webrtc-sys` `RtpSender::set_track`: no track (`set_track(None)`) gives libwebrtc `nullptr`
+  instead of dereferencing it, which crashed when a camera stopped.
+
+### Video receive buffer (`webrtc-sys`, `libwebrtc`)
+
+A desktop frame in motion arrives as a burst of up to a megabyte in a few milliseconds; a socket
+buffer that cannot hold it makes Windows drop packets silently. The factory takes the size of the
+video RTP receive buffer and sets libwebrtc's `WebRTC-ReceiveBufferSize` field trial with it.
+
+- `webrtc-sys` `PeerConnectionFactory`: a `video_receive_buffer_bytes` constructor argument,
+  `ReceiveBufferFieldTrials`, and `create_peer_connection_factory_with_receiver_options`
+  (replacing `_with_decoding_options`).
+- `libwebrtc`: `ReceiverOptions` (pass-through codecs, those decoded in 4:4:4, receive buffer) and
+  `PeerConnectionFactory::with_receiver_options` (replacing `with_decoding_options`).
+
 ### NVIDIA codecs removed (`webrtc-sys`)
 
 `src/nvidia`, its loader stubs and their part of `build.rs` are removed: they were built on Linux

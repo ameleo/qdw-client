@@ -11,6 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Modified by Ameleo: receiver options (pass-through codecs, 4:4:4 flags, video receive buffer). See third_party/README.md.
 
 use std::fmt::Debug;
 
@@ -78,6 +80,26 @@ pub struct PeerConnectionFactory {
     pub(crate) handle: imp_pcf::PeerConnectionFactory,
 }
 
+/// Receive-side options of a [`PeerConnectionFactory`].
+#[derive(Debug, Clone, Default)]
+pub struct ReceiverOptions {
+    /// Codecs libwebrtc does not decode: each complete access unit reaches the
+    /// video sinks as a native buffer, read with
+    /// [`NativeBuffer::encoded`](crate::video_frame::native::NativeBuffer::encoded).
+    /// The 4:4:4 profiles of VP9 and AV1 are advertised too (libwebrtc's
+    /// software decoders take them); HEVC's only if it is in
+    /// `full_chroma_codecs`, there being no software decoder to fall back on.
+    /// Other codecs keep libwebrtc's own (software) decoders.
+    pub passthrough_codecs: Vec<crate::video_frame::EncodedVideoCodec>,
+    /// Pass-through codecs whose 4:4:4 profile the application decodes
+    /// itself: HEVC's range extensions are advertised only then.
+    pub full_chroma_codecs: Vec<crate::video_frame::EncodedVideoCodec>,
+    /// Receive buffer of the video RTP sockets, in bytes. libwebrtc accepts
+    /// 10 000 to 10 000 000 and falls back to its default (1 MB on Windows)
+    /// outside that range; `None` keeps the default.
+    pub video_receive_buffer_bytes: Option<u32>,
+}
+
 impl Debug for PeerConnectionFactory {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.debug_struct("PeerConnectionFactory").finish()
@@ -98,6 +120,23 @@ impl PeerConnectionFactory {
     pub fn with_options(zero_playout_delay: bool, enable_warp: bool) -> Self {
         Self {
             handle: imp_pcf::PeerConnectionFactory::with_options(zero_playout_delay, enable_warp),
+        }
+    }
+
+    /// Like [`Self::with_options`], plus the receive-side options of
+    /// [`ReceiverOptions`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn with_receiver_options(
+        zero_playout_delay: bool,
+        enable_warp: bool,
+        receiver: &ReceiverOptions,
+    ) -> Self {
+        Self {
+            handle: imp_pcf::PeerConnectionFactory::with_receiver_options(
+                zero_playout_delay,
+                enable_warp,
+                receiver,
+            ),
         }
     }
 

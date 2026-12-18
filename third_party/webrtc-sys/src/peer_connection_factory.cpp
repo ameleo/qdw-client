@@ -12,11 +12,14 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * Modified by Ameleo: receiver options (pass-through codecs, 4:4:4 flags, video receive buffer). See third_party/README.md.
  */
 
 #include "livekit/peer_connection_factory.h"
 
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -40,6 +43,7 @@
 #include "livekit/peer_connection.h"
 #include "livekit/rtc_error.h"
 #include "livekit/rtp_parameters.h"
+#include "livekit/passthrough_video_decoder.h"
 #include "livekit/video_decoder_factory.h"
 #include "livekit/video_encoder_factory.h"
 #include "livekit/webrtc.h"
@@ -86,6 +90,30 @@ class EnableWarpFieldTrials final : public webrtc::FieldTrialsView {
   }
 };
 
+// Sets the receive buffer of the video RTP sockets. libwebrtc's default is
+// 1 MB on Windows, whose own default is 64 KB. A desktop frame sent at line rate is
+// a burst of up to a megabyte in a few milliseconds: a buffer smaller than
+// the burst makes the OS drop packets silently (no counter shows it, RTCP
+// reports no loss) and the picture smears until the next keyframe.
+class ReceiveBufferFieldTrials final : public webrtc::FieldTrialsView {
+ public:
+  explicit ReceiveBufferFieldTrials(int size_bytes)
+      : value_("size_bytes:" + std::to_string(size_bytes)),
+        size_bytes_(size_bytes) {}
+
+  std::string Lookup(absl::string_view key) const override {
+    return key == "WebRTC-ReceiveBufferSize" ? value_ : "";
+  }
+
+  std::unique_ptr<webrtc::FieldTrialsView> CreateCopy() const override {
+    return std::make_unique<ReceiveBufferFieldTrials>(size_bytes_);
+  }
+
+ private:
+  const std::string value_;
+  const int size_bytes_;
+};
+
 // An Environment accepts a single FieldTrialsView, so to enable several
 // independent trial groups (e.g. zero-playout-delay AND WARP) we combine their
 // views into one: Lookup delegates to each sub-view and returns the first
@@ -122,8 +150,13 @@ class CompositeFieldTrials final : public webrtc::FieldTrialsView {
 // zero_playout_delay and enable_warp are independent and may both be enabled;
 // their field-trial views are composed into one.
 webrtc::Environment CreateEnvironment(bool zero_playout_delay,
-                                      bool enable_warp) {
+                                      bool enable_warp,
+                                      int video_receive_buffer_bytes) {
   std::vector<std::unique_ptr<webrtc::FieldTrialsView>> views;
+  if (video_receive_buffer_bytes > 0) {
+    views.push_back(
+        std::make_unique<ReceiveBufferFieldTrials>(video_receive_buffer_bytes));
+  }
   if (zero_playout_delay) {
     views.push_back(std::make_unique<ZeroPlayoutDelayFieldTrials>());
   }
@@ -155,8 +188,22 @@ PeerConnectionFactory::PeerConnectionFactory(
     std::shared_ptr<RtcRuntime> rtc_runtime,
     bool zero_playout_delay,
     bool enable_warp)
+    : PeerConnectionFactory(std::move(rtc_runtime),
+                            zero_playout_delay,
+                            enable_warp,
+                            0,
+                            0) {}
+
+PeerConnectionFactory::PeerConnectionFactory(
+    std::shared_ptr<RtcRuntime> rtc_runtime,
+    bool zero_playout_delay,
+    bool enable_warp,
+    uint32_t passthrough_video_codecs,
+    int video_receive_buffer_bytes)
     : rtc_runtime_(rtc_runtime),
-      env_(CreateEnvironment(zero_playout_delay, enable_warp)) {
+      env_(CreateEnvironment(zero_playout_delay,
+                             enable_warp,
+                             video_receive_buffer_bytes)) {
   webrtc::PeerConnectionFactoryDependencies dependencies;
   dependencies.network_thread = rtc_runtime_->network_thread();
   dependencies.worker_thread = rtc_runtime_->worker_thread();
@@ -190,8 +237,17 @@ PeerConnectionFactory::PeerConnectionFactory(
       std::make_unique<livekit_ffi::VideoEncoderFactory>();
   video_encoder_factory_ = video_encoder_factory.get();
   dependencies.video_encoder_factory = std::move(video_encoder_factory);
-  dependencies.video_decoder_factory =
-      std::move(std::make_unique<livekit_ffi::VideoDecoderFactory>());
+  auto video_decoder_factory =
+      std::make_unique<livekit_ffi::VideoDecoderFactory>();
+  if (passthrough_video_codecs) {
+    RTC_LOG(LS_INFO) << "WebRTC pass-through video decoding, codec mask "
+                     << passthrough_video_codecs;
+    dependencies.video_decoder_factory =
+        std::make_unique<livekit::PassthroughVideoDecoderFactory>(
+            passthrough_video_codecs, std::move(video_decoder_factory));
+  } else {
+    dependencies.video_decoder_factory = std::move(video_decoder_factory);
+  }
   dependencies.audio_encoder_factory = webrtc::CreateBuiltinAudioEncoderFactory();
   dependencies.audio_decoder_factory = webrtc::CreateBuiltinAudioDecoderFactory();
   dependencies.audio_processing_builder = std::make_unique<webrtc::BuiltinAudioProcessingBuilder>();
@@ -314,6 +370,17 @@ create_peer_connection_factory_with_options(bool zero_playout_delay,
   return std::make_shared<PeerConnectionFactory>(RtcRuntime::create(),
                                                  zero_playout_delay,
                                                  enable_warp);
+}
+
+std::shared_ptr<PeerConnectionFactory>
+create_peer_connection_factory_with_receiver_options(
+    bool zero_playout_delay,
+    bool enable_warp,
+    uint32_t passthrough_video_codecs,
+    int video_receive_buffer_bytes) {
+  return std::make_shared<PeerConnectionFactory>(
+      RtcRuntime::create(), zero_playout_delay, enable_warp,
+      passthrough_video_codecs, video_receive_buffer_bytes);
 }
 
 }  // namespace livekit_ffi

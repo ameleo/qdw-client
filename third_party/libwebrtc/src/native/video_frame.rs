@@ -11,6 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Modified by Ameleo: pass-through video decoding (encoded access units of native buffers). See third_party/README.md.
 
 use std::slice;
 
@@ -188,6 +190,30 @@ impl NativeBuffer {
     pub fn get_dmabuf_fd(&self) -> Option<vf::native::DmaBufFileDescriptor> {
         let fd = vfb_sys::ffi::native_buffer_to_dmabuf_fd(&self.sys_handle);
         (fd >= 0).then_some(fd)
+    }
+
+    pub fn encoded(&self) -> Option<vf::native::EncodedAccessUnit<'_>> {
+        let codec = match vfb_sys::ffi::native_buffer_encoded_codec(&self.sys_handle) {
+            0 => vf::EncodedVideoCodec::H264,
+            1 => vf::EncodedVideoCodec::H265,
+            2 => vf::EncodedVideoCodec::VP8,
+            3 => vf::EncodedVideoCodec::VP9,
+            4 => vf::EncodedVideoCodec::AV1,
+            _ => return None,
+        };
+        Some(vf::native::EncodedAccessUnit {
+            codec,
+            keyframe: vfb_sys::ffi::native_buffer_encoded_is_keyframe(&self.sys_handle),
+            data: vfb_sys::ffi::native_buffer_encoded_data(&self.sys_handle),
+        })
+    }
+
+    pub fn decode_in_software(&self) {
+        vfb_sys::ffi::native_buffer_decode_in_software(&self.sys_handle);
+    }
+
+    pub fn request_keyframe(&self) {
+        vfb_sys::ffi::native_buffer_request_keyframe(&self.sys_handle);
     }
 
     pub fn sys_handle(&self) -> &vfb_sys::ffi::VideoFrameBuffer {
