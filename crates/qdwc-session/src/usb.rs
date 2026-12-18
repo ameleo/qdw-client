@@ -17,7 +17,7 @@
 //! which no security key has. The policy must be applied through Group Policy, whose extension
 //! installs the hub filter (TsUsbFlt), and takes effect after a restart.
 
-use qdwc_core::tr;
+use qdwc_core::t;
 use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -232,14 +232,8 @@ fn windows_name(instance_id: &str) -> Option<String> {
 pub fn unavailable() -> Option<&'static str> {
     match policy() {
         Some(2) if hub_filter_installed() => None,
-        Some(2) => Some(tr!(
-            "Redirection USB indisponible : appliquez la stratégie de groupe puis redémarrez",
-            "USB redirection unavailable: apply the group policy, then restart"
-        )),
-        _ => Some(tr!(
-            "Redirection USB non autorisée sur ce poste (stratégie de groupe)",
-            "USB redirection not allowed on this computer (group policy)"
-        )),
+        Some(2) => Some(t!("devices.usb_unavailable")),
+        _ => Some(t!("devices.usb_not_allowed")),
     }
 }
 

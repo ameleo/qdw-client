@@ -57,7 +57,10 @@ Changes to the messages exchanged with the server go to
 1. Set the version in `Cargo.toml`, and give it a section in [CHANGELOG.md](CHANGELOG.md)
    (`## 0.1.0 — 2026-12-31`): it becomes the release's notes.
 2. Once that is in `main`, push the tag `v<version>`. The release workflow builds the archive and
-   publishes it.
+   publishes it, as a pre-release before 1.0.
+3. The MSIX package for tests is signed on the maintainer's machine, whose key never goes to
+   GitHub: unpack the archive, run `packaging\windows\msix.ps1 -From <folder> -SelfSign`, then add
+   the package and the `.cer` file to the release with `gh release upload`.
 
 ## AI-assisted contributions
 

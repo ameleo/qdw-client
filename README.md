@@ -49,6 +49,7 @@ Status: **early development**.
 ```
 crates/qdwc-core      shared Rust core (signalling, WebRTC, data channels, input)
 crates/qdwc-session   Windows session host (windows, decoding, input, devices)
+locales               texts of the interface, a file per language
 ```
 
 The Linux and macOS clients come next, see

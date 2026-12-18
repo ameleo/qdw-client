@@ -9,7 +9,7 @@
 //! those turned on come (see `apply_settings` in main); all the monitors from the next switch
 //! to full screen.
 
-use qdwc_core::{tr, trf};
+use qdwc_core::t;
 use std::sync::Mutex;
 
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, WPARAM};
@@ -293,7 +293,7 @@ pub fn show(owner: Option<HWND>, server: Option<&str>) -> Option<Settings> {
         [7, 5, 286, 62],
         0xFFFF,
         BUTTON,
-        tr!("Audio et vidéo", "Audio and video"),
+        t!("settings.audio_video"),
     );
     item(
         &mut t,
@@ -301,7 +301,7 @@ pub fn show(owner: Option<HWND>, server: Option<&str>) -> Option<Settings> {
         [15, 18, 200, 10],
         ID_CAMERAS,
         BUTTON,
-        tr!("Caméras", "Cameras"),
+        t!("settings.cameras"),
     );
     item(
         &mut t,
@@ -309,10 +309,7 @@ pub fn show(owner: Option<HWND>, server: Option<&str>) -> Option<Settings> {
         [15, 33, 270, 10],
         ID_SPEAKERS,
         BUTTON,
-        tr!(
-            "Haut-parleurs : jouer le son sur cet ordinateur",
-            "Speakers: play the sound on this computer"
-        ),
+        t!("settings.speakers"),
     );
     item(
         &mut t,
@@ -320,10 +317,7 @@ pub fn show(owner: Option<HWND>, server: Option<&str>) -> Option<Settings> {
         [15, 48, 270, 10],
         ID_MICROPHONE,
         BUTTON,
-        tr!(
-            "Micro : enregistrer depuis cet ordinateur",
-            "Microphone: record from this computer"
-        ),
+        t!("settings.microphone"),
     );
     item(
         &mut t,
@@ -331,7 +325,7 @@ pub fn show(owner: Option<HWND>, server: Option<&str>) -> Option<Settings> {
         [7, 74, 286, 48],
         0xFFFF,
         BUTTON,
-        tr!("Souris et clavier", "Mouse and keyboard"),
+        t!("settings.mouse_keyboard"),
     );
     item(
         &mut t,
@@ -339,7 +333,7 @@ pub fn show(owner: Option<HWND>, server: Option<&str>) -> Option<Settings> {
         [15, 88, 110, 8],
         0xFFFF,
         STATIC,
-        tr!("Presse-papiers", "Clipboard"),
+        t!("settings.clipboard"),
     );
     item(
         &mut t,
@@ -355,7 +349,7 @@ pub fn show(owner: Option<HWND>, server: Option<&str>) -> Option<Settings> {
         [15, 105, 110, 8],
         0xFFFF,
         STATIC,
-        tr!("Touches Windows, Alt+Tab", "Windows keys, Alt+Tab"),
+        t!("settings.windows_keys"),
     );
     item(&mut t, combo, [130, 103, 155, 60], ID_KEYS, COMBOBOX, "");
     item(
@@ -364,7 +358,7 @@ pub fn show(owner: Option<HWND>, server: Option<&str>) -> Option<Settings> {
         [7, 127, 286, 28],
         0xFFFF,
         BUTTON,
-        tr!("Affichage", "Display"),
+        t!("settings.display"),
     );
     item(
         &mut t,
@@ -372,10 +366,7 @@ pub fn show(owner: Option<HWND>, server: Option<&str>) -> Option<Settings> {
         [15, 140, 270, 10],
         ID_MONITORS,
         BUTTON,
-        tr!(
-            "Utiliser tous mes écrans en plein écran",
-            "Use all my monitors in full screen"
-        ),
+        t!("settings.all_monitors"),
     );
     item(
         &mut t,
@@ -383,7 +374,7 @@ pub fn show(owner: Option<HWND>, server: Option<&str>) -> Option<Settings> {
         [7, 160, 286, 42],
         0xFFFF,
         BUTTON,
-        tr!("Périphériques", "Devices"),
+        t!("settings.devices"),
     );
     item(
         &mut t,
@@ -391,7 +382,7 @@ pub fn show(owner: Option<HWND>, server: Option<&str>) -> Option<Settings> {
         [15, 173, 200, 10],
         ID_PRINTERS,
         BUTTON,
-        tr!("Imprimantes", "Printers"),
+        t!("settings.printers"),
     );
     item(
         &mut t,
@@ -399,7 +390,7 @@ pub fn show(owner: Option<HWND>, server: Option<&str>) -> Option<Settings> {
         [15, 187, 200, 10],
         ID_USB,
         BUTTON,
-        tr!("Périphériques USB", "USB devices"),
+        t!("settings.usb"),
     );
     item(
         &mut t,
@@ -407,12 +398,7 @@ pub fn show(owner: Option<HWND>, server: Option<&str>) -> Option<Settings> {
         [7, 208, 286, 18],
         0xFFFF,
         STATIC,
-        tr!(
-            "Les changements s'appliquent tout de suite, à la session en cours. Tous les \
-         écrans : au prochain passage en plein écran.",
-            "Changes apply right away, to the current session. All monitors: the next time it goes \
-         full screen."
-        ),
+        t!("settings.live"),
     );
     if server.is_some() {
         item(
@@ -421,7 +407,7 @@ pub fn show(owner: Option<HWND>, server: Option<&str>) -> Option<Settings> {
             [7, 237, 90, 14],
             ID_DEFAULTS,
             BUTTON,
-            tr!("Valeurs par défaut", "Default values"),
+            t!("settings.defaults"),
         );
     }
     item(
@@ -438,13 +424,13 @@ pub fn show(owner: Option<HWND>, server: Option<&str>) -> Option<Settings> {
         [243, 237, 50, 14],
         IDCANCEL.0 as u16,
         BUTTON,
-        tr!("Annuler", "Cancel"),
+        t!("common.cancel"),
     );
     t.0[at] = count;
     let template = t.build();
     let title = match server {
-        Some(server) => trf!("Paramètres pour {server}", "Settings for {server}"),
-        None => tr!("Paramètres de qdwc", "qdwc settings").to_string(),
+        Some(server) => t!("settings.title", server),
+        None => t!("settings.title_defaults").to_string(),
     };
     let mut state = State {
         title: HSTRING::from(title),
@@ -489,15 +475,15 @@ fn fill(dialog: HWND, settings: &Settings) {
     check(ID_SPEAKERS, settings.speakers);
     check(ID_MICROPHONE, settings.microphone);
     let clipboard = [
-        tr!("Désactivé", "Off"),
-        tr!("Texte et images", "Text and images"),
-        tr!("Texte, images et fichiers", "Text, images and files"),
+        t!("settings.clipboard_off"),
+        t!("settings.clipboard_text"),
+        t!("settings.clipboard_files"),
     ];
     combo(ID_CLIPBOARD, &clipboard, settings.clipboard as usize);
     let keys = [
-        tr!("Uniquement en mode plein écran", "Only in full screen"),
-        tr!("Toujours", "Always"),
-        tr!("Jamais", "Never"),
+        t!("settings.keys_full_screen"),
+        t!("settings.keys_always"),
+        t!("settings.keys_never"),
     ];
     combo(ID_KEYS, &keys, settings.windows_keys as usize);
     check(ID_MONITORS, settings.all_monitors);

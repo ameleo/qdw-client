@@ -14,7 +14,7 @@
 //!   guest says its pointer is (`PointerUpdate.position`): drawn by the system, in hardware,
 //!   where the guest's is, and never wandering off the window.
 
-use qdwc_core::tr;
+use qdwc_core::t;
 use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -316,15 +316,9 @@ fn title(hwnd: HWND) {
         String::from_utf16_lossy(&text[..n.max(0) as usize])
     });
     let hint = match (relative(), held()) {
-        (true, true) => tr!(
-            " — Ctrl+Alt pour libérer la souris",
-            " — Ctrl+Alt to release the mouse"
-        ),
+        (true, true) => t!("window.pointer_held"),
         // The guest takes relative moves but the client does not hold the pointer.
-        (true, false) => tr!(
-            " — Cliquez dans la fenêtre pour utiliser la souris",
-            " — Click in the window to use the mouse"
-        ),
+        (true, false) => t!("window.pointer_free"),
         _ => "",
     };
     let text = format!("{plain}{hint}");
