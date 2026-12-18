@@ -7,24 +7,35 @@
 #                                            the user's store; its public part is written beside
 #                                            the package, to be trusted on the test machine
 #
+# -From takes the unpacked archive of a release instead of building: the package then has the
+# very client of that release, and the licenses of its libraries, which a package given to others
+# must have.
+#
 # -Name and -Publisher are the package's identity: the Store gives its own.
 param(
     [string]$Name = "Ameleo.QdwClient",
     [string]$Publisher = "CN=Ameleo",
+    [string]$From,
     [switch]$SelfSign
 )
 
 $ErrorActionPreference = "Stop"
+if ($From) { $From = (Resolve-Path $From).Path }
 $root = (Resolve-Path "$PSScriptRoot\..\..").Path
 Set-Location $root
 
 # Cargo writes its progress on stderr, which "Stop" would take for an error.
 $ErrorActionPreference = "Continue"
-cargo build --release --locked -p qdwc-session
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
+if (-not $From) {
+    cargo build --release --locked -p qdwc-session
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+}
 $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
 $ErrorActionPreference = "Stop"
 $version = "$($metadata.packages[0].version).0"
+if ($From -and (Split-Path $From -Leaf) -notlike "qdw-client-$($metadata.packages[0].version)-*") {
+    throw "$From is not the archive of version $($metadata.packages[0].version)"
+}
 
 $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\makeappx.exe" |
     Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
@@ -34,7 +45,13 @@ $out = Join-Path $root "target\msix"
 $stage = Join-Path $out "stage"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Force "$stage\assets" | Out-Null
-Copy-Item "target\release\qdwc-session.exe", "LICENSE" $stage
+if ($From) {
+    $files = "qdwc-session.exe", "LICENSE", "THIRD-PARTY.html", "THIRD-PARTY-libwebrtc.md"
+    Copy-Item ($files | ForEach-Object { Join-Path $From $_ }) $stage
+} else {
+    Copy-Item "target\release\qdwc-session.exe", "LICENSE" $stage
+    Write-Warning "without the licenses of the libraries: for a test on this machine only (see -From)"
+}
 Copy-Item "packaging\windows\assets\*.png" "$stage\assets"
 $manifest = [IO.File]::ReadAllText("$root\packaging\windows\AppxManifest.xml")
 $manifest = $manifest.Replace("@NAME@", $Name).Replace("@VERSION@", $version)
