@@ -2,13 +2,13 @@
 
 ## Short description
 
-Open your QEMU/KVM remote desktop in a real Windows window: video decoded by the graphics card, several screens, sound, cameras, printers, scanners and security keys. Free software, no telemetry. The interface is in French.
+Open your QEMU/KVM remote desktop in a real Windows window: video decoded by the graphics card, several screens, sound, cameras, printers, scanners and security keys. Free software, no telemetry.
 
 ## Description
 
 QDW Client opens the virtual desktops served by qemu-dbus-webrtc, the open source remote desktop server for QEMU/KVM.
 
-Important: this client needs a qemu-dbus-webrtc server, yours or your organization's. Without a server, it only shows its settings. The interface is in French for now.
+Important: this client needs a qemu-dbus-webrtc server, yours or your organization's. Without a server, it only shows its settings.
 
 Open a desktop from your organization's portal or from your server's page: it comes in a window, or in full screen on all your monitors.
 
@@ -19,7 +19,7 @@ Your devices, if you want them. Sound, microphone, cameras, clipboard, printers,
 Your data stays between you and your server. The session is encrypted. The client has no telemetry, no advertising, and no account to create with us.
 
 Good to know
-- The interface is in French.
+- The interface is in English or French, as Windows is.
 - USB device redirection needs a Windows group policy, set by an administrator.
 - The HEVC video format needs the paid HEVC Video Extensions from the Microsoft Store. AV1 and VP9 do not.
 

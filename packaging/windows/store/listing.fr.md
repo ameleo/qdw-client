@@ -19,7 +19,7 @@ Vos appareils, si vous le voulez. Son, micro, caméras, presse-papiers, impriman
 Vos données restent entre vous et votre serveur. La session est chiffrée. Le client n'a ni télémétrie, ni publicité, ni compte à créer chez nous.
 
 À savoir
-- L'interface est en français.
+- L'interface est en français ou en anglais, selon la langue de Windows.
 - La redirection des appareils USB demande une stratégie de groupe Windows, réglée par un administrateur.
 - Le format vidéo HEVC demande l'extension vidéo HEVC, payante, du Microsoft Store. Les formats AV1 et VP9 n'en ont pas besoin.
 

@@ -32,5 +32,5 @@ Texts: [listing.fr.md](listing.fr.md) and [listing.en.md](listing.en.md).
 > 3. Confirm the connection to the server.
 > 4. Sign in with user <USER> and password <PASSWORD>.
 >
-> The interface is in French. Every device is off by default: the gear button of the bar at the
+> The interface is in English, or in French on a French Windows. Every device is off by default: the gear button of the bar at the
 > top, in full screen, opens the settings.
