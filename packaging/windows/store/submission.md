@@ -8,7 +8,8 @@ Texts: [listing.fr.md](listing.fr.md) and [listing.en.md](listing.en.md).
       its publisher display name in `AppxManifest.xml`.
 - [ ] Version 1.0.0 or later: the Store refuses a first number of 0, and keeps the fourth.
 - [ ] The repository public: the listing links to the source code, which the GPL requires.
-- [ ] The privacy policy at a public address.
+- [ ] The privacy policy: <https://github.com/ameleo/qdw-client/blob/main/PRIVACY.md>, once the
+      repository is public.
 - [ ] A demonstration server for the testers, reachable from the Internet, with its own account.
 - [ ] The final icon, and screenshots of a session without personal data.
 
