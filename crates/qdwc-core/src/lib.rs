@@ -14,6 +14,7 @@ pub mod clipboard;
 pub mod diagnostics;
 pub mod ipp;
 pub mod link;
+pub mod locale;
 pub mod net;
 pub mod quality;
 pub mod signalling;

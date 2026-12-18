@@ -8,6 +8,7 @@
 //! meanwhile, and the certificate question may need it) and goes in the middle of the screen.
 //! A reconnection belongs to the session window, still there: modal to it, over it.
 
+use qdwc_core::{tr, trf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -36,7 +37,7 @@ pub struct Connecting {
 }
 
 /// Why a connection failed, for the user: what happened (`main`, the dialog's heading), what to
-/// do (`message`), and the technical detail, folded under "Afficher les détails".
+/// do (`message`), and the technical detail, folded under "Show details".
 #[derive(Debug, Clone)]
 pub struct Failure {
     pub main: String,
@@ -61,7 +62,7 @@ impl Connecting {
             host: host.to_string(),
             again,
             session: session.0 as isize,
-            step: Mutex::new("Lancement de la connexion…".into()),
+            step: Mutex::new(tr!("Lancement de la connexion…", "Starting the connection…").into()),
             connected: AtomicBool::new(false),
             error: Mutex::new(None),
         });
@@ -169,11 +170,11 @@ fn place(window: HWND, session: HWND) {
 
 /// Shows the window until connected, failed or cancelled; whether the user cancelled.
 fn show(connecting: &Arc<Connecting>) -> bool {
-    let title = HSTRING::from(format!("Connexion à {}", connecting.host));
+    let title = HSTRING::from(trf!("Connexion à {}", "Connection to {}", connecting.host));
     let main = HSTRING::from(if connecting.again {
-        format!("Reconnexion à {}…", connecting.host)
+        trf!("Reconnexion à {}…", "Reconnecting to {}…", connecting.host)
     } else {
-        format!("Connexion à {}…", connecting.host)
+        trf!("Connexion à {}…", "Connecting to {}…", connecting.host)
     });
     let content = HSTRING::from(connecting.step.lock().unwrap().as_str());
     let mut shown = Shown {
@@ -210,8 +211,11 @@ pub fn ended(host: &str, notice: &str, session: HWND) {
         .name("ended".into())
         .spawn(move || {
             let session = HWND(session as *mut _);
-            let title = HSTRING::from(format!("Connexion à {host}"));
-            let main = HSTRING::from("Session à distance déconnectée");
+            let title = HSTRING::from(trf!("Connexion à {host}", "Connection to {host}"));
+            let main = HSTRING::from(tr!(
+                "Session à distance déconnectée",
+                "Remote session disconnected"
+            ));
             let content = HSTRING::from(notice.as_str());
             let mut config = TASKDIALOGCONFIG {
                 cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
@@ -248,13 +252,13 @@ pub fn failed(host: &str, failure: Failure, session: HWND) {
 
 /// Tells why the connection failed, in the middle of the screen of the `session` window.
 fn show_error(host: &str, failure: &Failure, session: HWND) {
-    let title = HSTRING::from(format!("Connexion à {host}"));
+    let title = HSTRING::from(trf!("Connexion à {host}", "Connection to {host}"));
     let main = HSTRING::from(failure.main.as_str());
     let content = HSTRING::from(failure.message.as_str());
     let details = HSTRING::from(failure.details.as_str());
     let (show, hide) = (
-        HSTRING::from("Afficher les détails"),
-        HSTRING::from("Masquer les détails"),
+        HSTRING::from(tr!("Afficher les détails", "Show details")),
+        HSTRING::from(tr!("Masquer les détails", "Hide details")),
     );
     let mut config = TASKDIALOGCONFIG {
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,

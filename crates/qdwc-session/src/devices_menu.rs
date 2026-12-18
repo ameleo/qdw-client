@@ -15,6 +15,7 @@
 
 use qdw_protocol::v1::{DeviceMap, guest_device};
 use qdwc_core::ipp::Printer;
+use qdwc_core::{tr, trf};
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HMENU, MB_ICONWARNING, MB_OK,
@@ -134,10 +135,11 @@ fn name_of(device: &guest_device::Device) -> &str {
 
 fn slots_view(map: &DeviceMap) -> SlotsView {
     let taken = map.devices.len();
-    let header = format!(
-        "Ports USB de la VM : {taken} sur {} {}",
-        map.usb_slots,
-        if taken > 1 { "occupés" } else { "occupé" }
+    let slots = map.usb_slots;
+    let plural = if taken > 1 { "s" } else { "" };
+    let header = trf!(
+        "Ports USB de la VM : {taken} sur {slots} occupé{plural}",
+        "USB ports of the VM: {taken} of {slots} in use"
     );
     let mut others = Vec::new();
     let mut cameras = Vec::new();
@@ -147,20 +149,32 @@ fn slots_view(map: &DeviceMap) -> SlotsView {
             Some(guest_device::Device::Camera(camera)) if camera.in_use
         );
         let in_use = if in_use {
-            ", utilisée par une application"
+            tr!(", utilisée par une application", ", used by an application")
         } else {
             ""
         };
         if device.kept {
             others.push(match &device.device {
-                Some(d) => format!("{} (connexion précédente{in_use})", name_of(d)),
-                None => format!("Port {} occupé par une autre connexion", device.slot),
+                Some(d) => trf!(
+                    "{} (connexion précédente{in_use})",
+                    "{} (previous connection{in_use})",
+                    name_of(d)
+                ),
+                None => trf!(
+                    "Port {} occupé par une autre connexion",
+                    "Port {} used by another connection",
+                    device.slot
+                ),
             });
         } else if let Some(guest_device::Device::Camera(camera)) = &device.device {
             cameras.push(if in_use.is_empty() {
                 camera.name.clone()
             } else {
-                format!("{} (utilisée par une application)", camera.name)
+                trf!(
+                    "{} (utilisée par une application)",
+                    "{} (used by an application)",
+                    camera.name
+                )
             });
         }
     }
@@ -220,15 +234,25 @@ pub fn show(
         };
         let note = match which {
             Menu::Usb => match unavailable {
-                _ if !settings.usb => Some("Périphériques USB désactivés dans les paramètres"),
+                _ if !settings.usb => Some(tr!(
+                    "Périphériques USB désactivés dans les paramètres",
+                    "USB devices are turned off in the settings"
+                )),
                 Some(why) => Some(why),
-                None if !usb_in_session => Some("Ce bureau n'accepte pas de périphérique USB"),
+                None if !usb_in_session => Some(tr!(
+                    "Ce bureau n'accepte pas de périphérique USB",
+                    "This desktop does not accept USB devices"
+                )),
                 None => None,
             },
-            Menu::Printers if !settings.printers => {
-                Some("Imprimantes désactivées dans les paramètres")
-            }
-            Menu::Printers if !printers_in_session => Some("Ce bureau n'accepte pas d'imprimante"),
+            Menu::Printers if !settings.printers => Some(tr!(
+                "Imprimantes désactivées dans les paramètres",
+                "Printers are turned off in the settings"
+            )),
+            Menu::Printers if !printers_in_session => Some(tr!(
+                "Ce bureau n'accepte pas d'imprimante",
+                "This desktop does not accept printers"
+            )),
             Menu::Printers => None,
         };
         if let Some(note) = note {
@@ -244,7 +268,10 @@ pub fn show(
                 items.add(
                     menu,
                     MF_GRAYED,
-                    "Tous les ports de la VM sont occupés : retirez un périphérique d'abord",
+                    tr!(
+                        "Tous les ports de la VM sont occupés : retirez un périphérique d'abord",
+                        "All the ports of the VM are in use: remove a device first"
+                    ),
                     None,
                 );
                 separator(menu);
@@ -255,7 +282,10 @@ pub fn show(
                 items.add(
                     menu,
                     MF_GRAYED,
-                    "Tous les ports sont occupés : retirez un périphérique d'abord",
+                    tr!(
+                        "Tous les ports sont occupés : retirez un périphérique d'abord",
+                        "All the ports are in use: remove a device first"
+                    ),
                     None,
                 );
             }
@@ -290,7 +320,15 @@ pub fn show(
                     );
                 }
                 if redirected.is_empty() && candidates.is_empty() {
-                    items.add(menu, MF_GRAYED, "Aucun périphérique USB à rediriger", None);
+                    items.add(
+                        menu,
+                        MF_GRAYED,
+                        tr!(
+                            "Aucun périphérique USB à rediriger",
+                            "No USB device to redirect"
+                        ),
+                        None,
+                    );
                 }
                 for (vendor_id, product_id, name, on) in
                     models(&remembered, &redirected, &candidates)
@@ -329,14 +367,22 @@ pub fn show(
                     );
                 }
                 if settings.printers && plugged.is_empty() && found.is_empty() {
-                    items.add(menu, MF_GRAYED, "Aucune imprimante trouvée", None);
+                    items.add(
+                        menu,
+                        MF_GRAYED,
+                        tr!("Aucune imprimante trouvée", "No printer found"),
+                        None,
+                    );
                 }
                 if settings.printers {
                     separator(menu);
                     items.add(
                         menu,
                         MENU_ITEM_FLAGS(0),
-                        "Ajouter une imprimante par adresse…",
+                        tr!(
+                            "Ajouter une imprimante par adresse…",
+                            "Add a printer by address…"
+                        ),
                         Some(Choice::AddPrinter),
                     );
                 }
@@ -361,7 +407,10 @@ pub fn show(
                         menu,
                         MF_POPUP,
                         forget.0 as usize,
-                        &HSTRING::from("Retirer une imprimante ajoutée"),
+                        &HSTRING::from(tr!(
+                            "Retirer une imprimante ajoutée",
+                            "Remove an added printer"
+                        )),
                     );
                 }
                 for (key, name, on) in printer_choices(&remembered_printers, &plugged, &found) {
@@ -386,8 +435,8 @@ pub fn show(
             MF_POPUP | MF_GRAYED
         };
         let always_label = match which {
-            Menu::Usb => "Toujours rediriger",
-            Menu::Printers => "Toujours brancher",
+            Menu::Usb => tr!("Toujours rediriger", "Always redirect"),
+            Menu::Printers => tr!("Toujours brancher", "Always connect"),
         };
         let _ = AppendMenuW(
             menu,
@@ -443,15 +492,20 @@ pub fn show(
     }
 }
 
-const ADD_TITLE: &str = "Ajouter une imprimante";
+fn add_title() -> &'static str {
+    tr!("Ajouter une imprimante", "Add a printer")
+}
 
 /// Asks for a printer's address, then looks for it: the user is told when it does not answer.
 fn add_printer(owner: HWND, printers: &WindowsPrinters) {
     let Some(address) = crate::ask::ask(
         owner,
-        ADD_TITLE,
-        "Adresse IP ou nom de l'imprimante, ou son URI IPP\n(par exemple 10.0.0.20 ou ipp://imprimante:631/ipp/print)",
-        "Ajouter",
+        add_title(),
+        tr!(
+            "Adresse IP ou nom de l'imprimante, ou son URI IPP\n(par exemple 10.0.0.20 ou ipp://imprimante:631/ipp/print)",
+            "IP address or name of the printer, or its IPP URI\n(for example 10.0.0.20 or ipp://printer:631/ipp/print)"
+        ),
+        tr!("Ajouter", "Add"),
         "",
     ) else {
         return;
@@ -467,16 +521,18 @@ fn add_printer(owner: HWND, printers: &WindowsPrinters) {
     printers.add(&address, move |found| {
         if let Err(error) = found {
             log::info!("printers: nothing at {typed}: {error}");
-            let text = format!(
+            let text = trf!(
                 "Aucune imprimante IPP ne répond à l'adresse {typed}.\n\n\
-                 Vérifiez l'adresse et que cet ordinateur peut joindre l'imprimante."
+                 Vérifiez l'adresse et que cet ordinateur peut joindre l'imprimante.",
+                "No IPP printer answers at {typed}.\n\n\
+                 Check the address, and that this computer can reach the printer."
             );
             // SAFETY: the window outlives the session's menus; MessageBoxW runs its own loop.
             unsafe {
                 MessageBoxW(
                     Some(HWND(owner_handle as *mut _)),
                     &HSTRING::from(text),
-                    &HSTRING::from(ADD_TITLE),
+                    &HSTRING::from(add_title()),
                     MB_OK | MB_ICONWARNING,
                 );
             }
@@ -558,13 +614,13 @@ mod tests {
         assert_eq!(
             slots_view(&map),
             SlotsView {
-                header: "Ports USB de la VM : 4 sur 4 occupés".into(),
+                header: "USB ports of the VM: 4 of 4 in use".into(),
                 full: true,
                 others: vec![
-                    "Logitech C920 (connexion précédente)".into(),
-                    "Port usbredir3 occupé par une autre connexion".into(),
+                    "Logitech C920 (previous connection)".into(),
+                    "Port usbredir3 used by another connection".into(),
                 ],
-                cameras: vec!["Integrated Camera (utilisée par une application)".into()],
+                cameras: vec!["Integrated Camera (used by an application)".into()],
             }
         );
         let one = DeviceMap {
@@ -580,7 +636,7 @@ mod tests {
             )],
         };
         let view = slots_view(&one);
-        assert_eq!(view.header, "Ports USB de la VM : 1 sur 2 occupé");
+        assert_eq!(view.header, "USB ports of the VM: 1 of 2 in use");
         assert!(!view.full);
         assert!(view.others.is_empty() && view.cameras.is_empty());
     }
