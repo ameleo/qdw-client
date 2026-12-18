@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# Vendored third-party crates keep their own lints and are not linted with ours.
+exclude = ["third_party"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "GPL-3.0-only"
+authors = ["Ameleo"]
+repository = "https://github.com/ameleo/qdw-client"
+publish = false
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+todo = "warn"
+dbg_macro = "warn"
+
+# LiveKit's WebRTC crates, patched with a pass-through video decoder: see third_party/README.md.
+[patch.crates-io]
+webrtc-sys = { path = "third_party/webrtc-sys" }
+libwebrtc = { path = "third_party/libwebrtc" }

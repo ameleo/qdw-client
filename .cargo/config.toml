@@ -1,0 +1,7 @@
+# LiveKit's prebuilt libwebrtc links the static C runtime (/MT); every object in the binary must
+# use the same one, or link.exe fails with LNK2038 (RuntimeLibrary mismatch).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
