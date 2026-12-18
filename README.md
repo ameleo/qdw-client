@@ -85,6 +85,10 @@ Logs go to stderr, filtered by `RUST_LOG` (`info` by default).
 See [CONTRIBUTING.md](CONTRIBUTING.md). Vulnerabilities are reported privately, see
 [SECURITY.md](SECURITY.md).
 
+## Privacy
+
+The client sends nothing to Ameleo and has no telemetry; see [PRIVACY.md](PRIVACY.md).
+
 ## License
 
 Copyright (C) 2026 Ameleo.
