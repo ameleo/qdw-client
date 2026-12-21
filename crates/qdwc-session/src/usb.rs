@@ -1163,6 +1163,30 @@ fn status_of(result: UsbResult<()>) -> Status {
     }
 }
 
+/// A transfer's status, from the USBD_STATUS Windows gives: a stalled endpoint fails the
+/// request's HRESULT too, which must not hide the stall the guest's driver expects and clears,
+/// as a bulk-only disk's after a command it refuses or a short reply.
+fn transfer_status(hresult: u32, usbd_status: u32) -> Status {
+    const STALL_PID: u32 = 0xc000_0004;
+    const DATA_OVERRUN: u32 = 0xc000_0008;
+    const BABBLE_DETECTED: u32 = 0xc000_0012;
+    const ENDPOINT_HALTED: u32 = 0xc000_0030;
+    const TIMEOUT: u32 = 0xc000_6000;
+    const CANCELED: u32 = 0xc001_0000;
+    let status = match usbd_status {
+        0 if hresult & 0x8000_0000 == 0 => Status::Success,
+        STALL_PID | ENDPOINT_HALTED => Status::Stall,
+        DATA_OVERRUN | BABBLE_DETECTED => Status::Babble,
+        TIMEOUT => Status::Timeout,
+        CANCELED => Status::Cancelled,
+        _ => Status::IoError,
+    };
+    if status != Status::Success {
+        info!("USB: transfer {status:?}: HRESULT {hresult:#010x}, USBD_STATUS {usbd_status:#010x}");
+    }
+    status
+}
+
 /// The device's completion of a request, as the guest's side wants it; keeps the pipes of a
 /// configuration or interface selected.
 fn complete(channel: &mut Channel, kind: Kind, completion: CompletionData) -> Completion {
@@ -1171,14 +1195,27 @@ fn complete(channel: &mut Channel, kind: Kind, completion: CompletionData) -> Co
         Completion::failed(Status::IoError)
     };
     match kind {
-        Kind::Transfer => match translate::transfer_completion(completion) {
-            Ok(done) => Completion {
-                status: status_of(done.status),
-                length: done.actual_length,
-                data: done.data,
-            },
-            Err(e) => unreadable(e),
-        },
+        Kind::Transfer => {
+            let raw = match &completion {
+                CompletionData::TransferIn(c) => {
+                    Some((c.hresult, c.ts_urb_result.header.usbd_status))
+                }
+                CompletionData::TransferOut(c) => {
+                    Some((c.hresult, c.ts_urb_result.header.usbd_status))
+                }
+                _ => None,
+            };
+            match translate::transfer_completion(completion) {
+                Ok(done) => Completion {
+                    status: raw.map_or(status_of(done.status), |(hresult, usbd_status)| {
+                        transfer_status(hresult, usbd_status)
+                    }),
+                    length: done.actual_length,
+                    data: done.data,
+                },
+                Err(e) => unreadable(e),
+            }
+        }
         Kind::Configuration(raw) => match translate::select_configuration_completion(completion) {
             Ok(Ok(result)) => {
                 channel.pipes = result
@@ -1251,6 +1288,16 @@ impl Drop for Handle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stall_is_told_as_such() {
+        // What Windows gives for a stalled bulk endpoint: a failed HRESULT, USBD_STATUS_STALL_PID.
+        assert_eq!(transfer_status(0x8007_001f, 0xc000_0004), Status::Stall);
+        assert_eq!(transfer_status(0x8007_001f, 0xc000_0030), Status::Stall);
+        assert_eq!(transfer_status(0, 0), Status::Success);
+        assert_eq!(transfer_status(0x8007_001f, 0), Status::IoError);
+        assert_eq!(transfer_status(0x8007_001f, 0xc000_0011), Status::IoError);
+    }
 
     #[test]
     fn this_machine_keeps_its_mouse_keyboard_and_bluetooth() {
