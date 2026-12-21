@@ -27,6 +27,7 @@ mod grab;
 mod input;
 mod language;
 mod link;
+mod microphone;
 mod printers;
 mod remembered;
 mod renderer;
@@ -474,6 +475,9 @@ fn apply_settings(chosen: settings::Settings) {
         Ordering::Relaxed,
     );
     qdwc_core::audio::set_speakers(chosen.speakers);
+    if chosen.microphone {
+        microphone::ask();
+    }
     qdwc_core::audio::set_microphone(chosen.microphone);
     if let Some(usb) = USB.get() {
         usb.set_enabled(chosen.usb);
