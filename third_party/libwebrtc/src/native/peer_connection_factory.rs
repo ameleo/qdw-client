@@ -36,23 +36,27 @@ use crate::{
 };
 
 lazy_static! {
-    static ref LOG_SINK: Mutex<Option<UniquePtr<sys_rtc::ffi::LogSink>>> = Default::default();
+    static ref LOG_SINK: Mutex<Option<(sys_rtc::ffi::LoggingSeverity, UniquePtr<sys_rtc::ffi::LogSink>)>> =
+        Default::default();
 }
 
+/// The libwebrtc log goes to the debug log: libwebrtc makes its messages only if that is read,
+/// as the logger says each time a factory is made.
 fn ensure_log_sink() {
+    let min = if log::log_enabled!(target: "libwebrtc", log::Level::Debug) {
+        sys_rtc::ffi::LoggingSeverity::Verbose
+    } else {
+        sys_rtc::ffi::LoggingSeverity::None
+    };
     let mut log_sink = LOG_SINK.lock();
-    if log_sink.is_none() {
-        // Its messages go to the debug log: libwebrtc makes them only if that is read.
-        let min = if log::log_enabled!(target: "libwebrtc", log::Level::Debug) {
-            sys_rtc::ffi::LoggingSeverity::Verbose
-        } else {
-            sys_rtc::ffi::LoggingSeverity::None
-        };
-        *log_sink = Some(sys_rtc::ffi::new_log_sink(min, |msg, _| {
-            let msg = msg.strip_suffix("\r\n").or(msg.strip_suffix('\n')).unwrap_or(&msg);
-            log::debug!(target: "libwebrtc", "{}", msg);
-        }));
+    if log_sink.as_ref().map(|(severity, _)| *severity) != Some(min) {
+        *log_sink = Some((min, sys_rtc::ffi::new_log_sink(min, forward_log)));
     }
+}
+
+fn forward_log(msg: String, _: sys_rtc::ffi::LoggingSeverity) {
+    let msg = msg.strip_suffix("\r\n").or(msg.strip_suffix('\n')).unwrap_or(&msg);
+    log::debug!(target: "libwebrtc", "{}", msg);
 }
 
 #[derive(Clone)]
@@ -423,5 +427,42 @@ mod tests {
         factory.set_adm_recording_enabled(!initial_recording);
         assert_eq!(factory.adm_recording_enabled(), !initial_recording);
         factory.set_adm_recording_enabled(initial_recording);
+    }
+
+    static HEARD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    fn hear(_: String, _: sys_rtc::ffi::LoggingSeverity) {
+        HEARD.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn heard() -> usize {
+        HEARD.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A factory made and dropped: libwebrtc logs verbose messages on the way.
+    fn factory_lifecycle() {
+        drop(PeerConnectionFactory::default());
+    }
+
+    #[test]
+    fn a_log_sink_hears_libwebrtc_at_its_severity_until_dropped() {
+        let _guard = TEST_MUTEX.lock().expect("test mutex poisoned");
+        for _ in 0..3 {
+            let verbose = sys_rtc::ffi::new_log_sink(sys_rtc::ffi::LoggingSeverity::Verbose, hear);
+            let before = heard();
+            factory_lifecycle();
+            assert!(heard() > before, "a verbose sink hears the factory");
+            drop(verbose);
+
+            let after = heard();
+            factory_lifecycle();
+            assert_eq!(heard(), after, "a dropped sink hears nothing");
+
+            // Never registered with libwebrtc, and dropped all the same.
+            let none = sys_rtc::ffi::new_log_sink(sys_rtc::ffi::LoggingSeverity::None, hear);
+            factory_lifecycle();
+            assert_eq!(heard(), after, "a sink without severity hears nothing");
+            drop(none);
+        }
     }
 }

@@ -59,7 +59,8 @@ the network thread spent most of a core on it, which capped the channel.
 - `webrtc-sys` `LogSink` and `new_log_sink`: a lowest severity, the sink not registered at all
   with `None`.
 - `libwebrtc`: the sink asks for verbose messages only when the `libwebrtc` debug log is read,
-  for none otherwise.
+  for none otherwise, checked again each time a factory is made. A test makes and drops sinks of
+  both severities around factories, and checks what each hears.
 
 ### Video receive buffer (`webrtc-sys`, `libwebrtc`)
 
