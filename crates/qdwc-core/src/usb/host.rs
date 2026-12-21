@@ -129,7 +129,8 @@ pub struct Host {
     codec: Codec,
     speed: Speed,
     device: Option<Device>,
-    max_packet_size_0: u8,
+    /// The control endpoint's, in bytes.
+    max_packet_size_0: u16,
     configurations: Vec<Configuration>,
     /// The selected configuration's value; 0 until one is.
     active: u8,
@@ -600,7 +601,13 @@ impl Host {
         let next = match step {
             Probe::Device => match Device::parse(&data) {
                 Ok(device) => {
-                    self.max_packet_size_0 = data[7];
+                    self.max_packet_size_0 = u16::from(data[7]);
+                    // A SuperSpeed device gives its control endpoint's size as a power of two,
+                    // 2^9. RDPEUSB tells high speed at most: the descriptor is what tells.
+                    if device.usb_bcd >= 0x0300 && data[7] == 9 {
+                        self.speed = Speed::Super;
+                        self.max_packet_size_0 = 1 << 9;
+                    }
                     self.device = Some(device);
                     Some((
                         Probe::ConfigurationHead(0),
@@ -700,7 +707,7 @@ impl Host {
             kind: ep_type::CONTROL,
             interval: 0,
             interface: 0,
-            max_packet_size: u16::from(self.max_packet_size_0),
+            max_packet_size: self.max_packet_size_0,
         };
         endpoints[0] = control;
         endpoints[16] = control;
@@ -871,6 +878,26 @@ mod tests {
 
     /// A host past its probe of a YubiKey, the guest past the device's description.
     fn yubikey() -> (Host, Guest) {
+        let (host, guest, description) = probed(&YUBIKEY_DEVICE);
+        let Packet::EpInfo(endpoints) = &description[0].1 else {
+            unreachable!()
+        };
+        assert_eq!(endpoints[0].max_packet_size, 64);
+        assert_eq!(endpoints[16 + 4].kind, ep_type::INTERRUPT);
+        assert_eq!(endpoints[16 + 4].max_packet_size, 64);
+        assert_eq!(endpoints[2].kind, ep_type::BULK);
+        assert_eq!(endpoints[2].interface, 2);
+        let Packet::DeviceConnect(connect) = &description[2].1 else {
+            unreachable!()
+        };
+        assert_eq!((connect.vendor_id, connect.product_id), (0x1050, 0x0407));
+        assert_eq!(connect.speed, Speed::Full);
+        (host, guest)
+    }
+
+    /// A host past its probe of a device with the YubiKey's configuration and `device` as its
+    /// descriptor, the guest past the device's description, which it returns.
+    fn probed(device: &[u8; 18]) -> (Host, Guest, Vec<(u64, Packet)>) {
         let (mut host, actions) = Host::new(Speed::Full);
         let mut guest = Guest::new();
         let packets = guest.read(&actions);
@@ -888,7 +915,7 @@ mod tests {
                     ..
                 } => {
                     assert_eq!(length, 18);
-                    read(&YUBIKEY_DEVICE)
+                    read(device)
                 }
                 Request::Control {
                     value: 0x0200,
@@ -915,18 +942,25 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, ["ep_info", "interface_info", "device_connect"]);
+        (host, guest, description)
+    }
+
+    #[test]
+    fn a_superspeed_device_is_told_as_such() {
+        // USB 3.2, its control endpoint 2^9 bytes.
+        let mut device = YUBIKEY_DEVICE;
+        device[2..4].copy_from_slice(&0x0320u16.to_le_bytes());
+        device[7] = 9;
+        let (_, _, description) = probed(&device);
         let Packet::EpInfo(endpoints) = &description[0].1 else {
             unreachable!()
         };
-        assert_eq!(endpoints[16 + 4].kind, ep_type::INTERRUPT);
-        assert_eq!(endpoints[16 + 4].max_packet_size, 64);
-        assert_eq!(endpoints[2].kind, ep_type::BULK);
-        assert_eq!(endpoints[2].interface, 2);
+        assert_eq!(endpoints[0].max_packet_size, 512);
+        assert_eq!(endpoints[16].max_packet_size, 512);
         let Packet::DeviceConnect(connect) = &description[2].1 else {
             unreachable!()
         };
-        assert_eq!((connect.vendor_id, connect.product_id), (0x1050, 0x0407));
-        (host, guest)
+        assert_eq!(connect.speed, Speed::Super);
     }
 
     #[test]
