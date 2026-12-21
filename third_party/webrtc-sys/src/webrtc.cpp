@@ -12,6 +12,8 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * Modified by Ameleo: the log sink's lowest severity. See third_party/README.md.
  */
 
 #include "livekit/webrtc.h"
@@ -150,6 +152,7 @@ std::shared_ptr<VideoTrack> RtcRuntime::get_or_create_video_track(
 }
 
 LogSink::LogSink(
+    LoggingSeverity min,
     rust::Fn<void(rust::String message, LoggingSeverity severity)> fnc)
     : fnc_(fnc) {
   // m150 replaced the old "release builds don't log" default with LoggingConfig,
@@ -160,7 +163,13 @@ LogSink::LogSink(
   webrtc::LogMessage::SetLogToStderr(false);
   webrtc::LogMessage::LogToDebug(webrtc::LoggingSeverity::LS_NONE);
 
-  webrtc::LogMessage::AddLogToStream(this, webrtc::LoggingSeverity::LS_VERBOSE);
+  // Only as low as the application reads: at LS_VERBOSE, libwebrtc formats every
+  // verbose message, and dcsctp writes every SCTP packet as text, whatever the
+  // application then keeps.
+  if (min != LoggingSeverity::None) {
+    webrtc::LogMessage::AddLogToStream(
+        this, static_cast<webrtc::LoggingSeverity>(min));
+  }
 }
 
 LogSink::~LogSink() {
@@ -173,8 +182,9 @@ void LogSink::OnLogMessage(const std::string& message,
 }
 
 std::unique_ptr<LogSink> new_log_sink(
+    LoggingSeverity min,
     rust::Fn<void(rust::String, LoggingSeverity)> fnc) {
-  return std::make_unique<LogSink>(fnc);
+  return std::make_unique<LogSink>(min, fnc);
 }
 
 rust::String create_random_uuid() {

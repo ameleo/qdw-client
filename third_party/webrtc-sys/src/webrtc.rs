@@ -11,6 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//
+// Modified by Ameleo: the log sink's lowest severity. See third_party/README.md.
 
 use crate::impl_thread_safety;
 
@@ -73,7 +75,10 @@ pub mod ffi {
 
         fn create_random_uuid() -> String;
         fn video_encoder_backend_list() -> Vec<VideoEncoderBackend>;
-        fn new_log_sink(fnc: fn(String, LoggingSeverity)) -> UniquePtr<LogSink>;
+        fn new_log_sink(
+            min: LoggingSeverity,
+            fnc: fn(String, LoggingSeverity),
+        ) -> UniquePtr<LogSink>;
     }
 }
 

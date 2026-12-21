@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-// Modified by Ameleo: receiver options (pass-through codecs, 4:4:4 flags, video receive buffer). See third_party/README.md.
+// Modified by Ameleo: receiver options (pass-through codecs, 4:4:4 flags, video receive buffer),
+// the log sink's lowest severity. See third_party/README.md.
 
 use std::sync::Arc;
 
@@ -41,7 +42,13 @@ lazy_static! {
 fn ensure_log_sink() {
     let mut log_sink = LOG_SINK.lock();
     if log_sink.is_none() {
-        *log_sink = Some(sys_rtc::ffi::new_log_sink(|msg, _| {
+        // Its messages go to the debug log: libwebrtc makes them only if that is read.
+        let min = if log::log_enabled!(target: "libwebrtc", log::Level::Debug) {
+            sys_rtc::ffi::LoggingSeverity::Verbose
+        } else {
+            sys_rtc::ffi::LoggingSeverity::None
+        };
+        *log_sink = Some(sys_rtc::ffi::new_log_sink(min, |msg, _| {
             let msg = msg.strip_suffix("\r\n").or(msg.strip_suffix('\n')).unwrap_or(&msg);
             log::debug!(target: "libwebrtc", "{}", msg);
         }));
