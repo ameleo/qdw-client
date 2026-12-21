@@ -49,6 +49,19 @@ decoder of its choice (hardware, zero-copy, 4:4:4). Codecs left out keep libwebr
 - `webrtc-sys` `RtpSender::set_track`: no track (`set_track(None)`) gives libwebrtc `nullptr`
   instead of dereferencing it, which crashed when a camera stopped.
 
+### Log sink severity (`webrtc-sys`, `libwebrtc`)
+
+LiveKit's log sink took every libwebrtc message, verbose included, and the application dropped
+them as debug messages it did not read. At the verbose level libwebrtc formats every message
+anyway, and dcsctp writes each SCTP packet as hexadecimal text: on a data channel moving 6 MB/s
+the network thread spent most of a core on it, which capped the channel.
+
+- `webrtc-sys` `LogSink` and `new_log_sink`: a lowest severity, the sink not registered at all
+  with `None`.
+- `libwebrtc`: the sink asks for verbose messages only when the `libwebrtc` debug log is read,
+  for none otherwise, checked again each time a factory is made. A test makes and drops sinks of
+  both severities around factories, and checks what each hears.
+
 ### Video receive buffer (`webrtc-sys`, `libwebrtc`)
 
 A desktop frame in motion arrives as a burst of up to a megabyte in a few milliseconds; a socket

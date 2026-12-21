@@ -12,6 +12,8 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
+ *
+ * Modified by Ameleo: the log sink's lowest severity. See third_party/README.md.
  */
 
 #pragma once
@@ -98,7 +100,8 @@ class RtcRuntime : public std::enable_shared_from_this<RtcRuntime> {
 
 class LogSink : public webrtc::LogSink {
  public:
-  LogSink(rust::Fn<void(rust::String message, LoggingSeverity severity)> fnc);
+  LogSink(LoggingSeverity min,
+          rust::Fn<void(rust::String message, LoggingSeverity severity)> fnc);
   ~LogSink();
 
   void OnLogMessage(const std::string& message,
@@ -111,6 +114,7 @@ class LogSink : public webrtc::LogSink {
 };
 
 std::unique_ptr<LogSink> new_log_sink(
+    LoggingSeverity min,
     rust::Fn<void(rust::String, LoggingSeverity)> fnc);
 
 rust::String create_random_uuid();
