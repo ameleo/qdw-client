@@ -97,6 +97,10 @@ impl Configuration {
         );
         let bytes = &bytes[..total];
         let head = usize::from(bytes[0]).max(9);
+        ensure!(
+            head <= bytes.len(),
+            "configuration descriptor shorter than its header"
+        );
         let mut descriptors = Vec::new();
         let mut at = head;
         while at + 2 <= bytes.len() {
@@ -309,5 +313,7 @@ pub(crate) mod tests {
         // Shorter than it says.
         let c = yubikey_configuration();
         assert!(Configuration::parse(&c[..c.len() - 1]).is_err());
+        // Shorter than its own header.
+        assert!(Configuration::parse(&[10, 2, 9, 0, 0, 1, 0, 0x80, 0]).is_err());
     }
 }
