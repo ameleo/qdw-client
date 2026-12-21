@@ -3,6 +3,15 @@
 This file lists the changes in each release. The builds are available on the
 [releases page](https://github.com/ameleo/qdw-client/releases).
 
+## 0.1.5 — 2026-12-21
+
+- Faster data channels: USB devices, the clipboard, printers and scanners. libwebrtc no longer
+  writes a log nobody reads, which took most of a core: a USB disk goes from about 6 to 10 MB/s,
+  and more with Windows set to its best performance.
+
+It installs as 0.1.3 does, in the
+[changelog](https://github.com/ameleo/qdw-client/blob/main/CHANGELOG.md#013--2026-12-18).
+
 ## 0.1.4 — 2026-12-21
 
 USB 3 devices, and USB 3 disks in particular:
