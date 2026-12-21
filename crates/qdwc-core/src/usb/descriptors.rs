@@ -9,6 +9,11 @@ pub const DEVICE: u8 = 1;
 pub const CONFIGURATION: u8 = 2;
 const INTERFACE: u8 = 4;
 const ENDPOINT: u8 = 5;
+const INTERFACE_ASSOCIATION: u8 = 0x0b;
+
+/// Mass storage over UAS, which needs bulk streams: RDPEUSB has none to carry.
+const MASS_STORAGE: u8 = 0x08;
+const UAS: u8 = 0x62;
 
 /// The fields of a device descriptor the host needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +77,8 @@ pub struct Configuration {
     pub settings: Vec<AltSetting>,
     /// The whole descriptor, as the device gave it.
     pub raw: Vec<u8>,
+    /// What the guest reads: `raw` without the alternate settings it could not use.
+    pub guest: Vec<u8>,
 }
 
 impl Configuration {
@@ -89,15 +96,32 @@ impl Configuration {
             "configuration descriptor shorter than it says"
         );
         let bytes = &bytes[..total];
-        let mut settings: Vec<AltSetting> = Vec::new();
-        let mut at = usize::from(bytes[0]).max(9);
+        let head = usize::from(bytes[0]).max(9);
+        ensure!(
+            head <= bytes.len(),
+            "configuration descriptor shorter than its header"
+        );
+        let mut descriptors = Vec::new();
+        let mut at = head;
         while at + 2 <= bytes.len() {
             let length = usize::from(bytes[at]);
             ensure!(
                 length >= 2 && at + length <= bytes.len(),
                 "broken descriptor in a configuration"
             );
-            let d = &bytes[at..at + length];
+            descriptors.push(&bytes[at..at + length]);
+            at += length;
+        }
+        let descriptors = hide_uas(descriptors);
+        let mut guest = bytes[..head].to_vec();
+        for d in &descriptors {
+            guest.extend_from_slice(d);
+        }
+        let guest_total = guest.len() as u16;
+        guest[2..4].copy_from_slice(&guest_total.to_le_bytes());
+        let mut settings: Vec<AltSetting> = Vec::new();
+        for d in descriptors {
+            let length = d.len();
             match d[1] {
                 INTERFACE if length >= 9 => settings.push(AltSetting {
                     interface: d[2],
@@ -119,12 +143,12 @@ impl Configuration {
                 }
                 _ => {}
             }
-            at += length;
         }
         Ok(Configuration {
             value: bytes[5],
             settings,
             raw: bytes.to_vec(),
+            guest,
         })
     }
 
@@ -144,6 +168,32 @@ impl Configuration {
             .iter()
             .find(|s| s.interface == interface && s.alt == alt)
     }
+}
+
+/// The descriptors without the UAS alternate settings of a mass storage interface that has
+/// another, with what follows each up to the next interface: its endpoints, their companions,
+/// its pipe usages. The guest falls back on bulk-only transport.
+fn hide_uas(descriptors: Vec<&[u8]>) -> Vec<&[u8]> {
+    let interface = |d: &[u8]| (d[1] == INTERFACE && d.len() >= 9).then(|| (d[2], d[5], d[7]));
+    let is_uas = |(_, class, protocol): (u8, u8, u8)| class == MASS_STORAGE && protocol == UAS;
+    let with_other: Vec<u8> = descriptors
+        .iter()
+        .filter_map(|d| interface(d))
+        .filter(|&i| !is_uas(i))
+        .map(|(number, ..)| number)
+        .collect();
+    let mut hiding = false;
+    descriptors
+        .into_iter()
+        .filter(|d| {
+            if let Some(i) = interface(d) {
+                hiding = is_uas(i) && with_other.contains(&i.0);
+            } else if d[1] == INTERFACE_ASSOCIATION {
+                hiding = false;
+            }
+            !hiding
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -199,6 +249,60 @@ pub(crate) mod tests {
         );
     }
 
+    /// A USB 3 disk: interface 0 in bulk-only transport, then in UAS with four pipes.
+    pub(crate) fn uas_disk_configuration() -> Vec<u8> {
+        let mut c = vec![9, 2, 0, 0, 1, 1, 0, 0x80, 112];
+        // Alternate 0: bulk-only, bulk IN 0x81 and OUT 0x02, each with its companion.
+        c.extend([9, 4, 0, 0, 2, 0x08, 0x06, 0x50, 0]);
+        c.extend([7, 5, 0x81, 2, 0, 4, 0]);
+        c.extend([6, 0x30, 15, 0, 0, 0]);
+        c.extend([7, 5, 0x02, 2, 0, 4, 0]);
+        c.extend([6, 0x30, 15, 0, 0, 0]);
+        // Alternate 1: UAS, four bulk pipes with streams, each with its companion and usage.
+        c.extend([9, 4, 0, 1, 4, 0x08, 0x06, 0x62, 0]);
+        for (address, usage) in [(0x81, 3), (0x02, 4), (0x83, 2), (0x04, 1)] {
+            c.extend([7, 5, address, 2, 0, 4, 0]);
+            c.extend([6, 0x30, 15, 5, 0, 0]);
+            c.extend([4, 0x24, usage, 0]);
+        }
+        let total = c.len() as u16;
+        c[2..4].copy_from_slice(&total.to_le_bytes());
+        c
+    }
+
+    #[test]
+    fn the_guest_reads_no_uas() {
+        let raw = uas_disk_configuration();
+        let configuration = Configuration::parse(&raw).unwrap();
+        assert_eq!(configuration.raw, raw);
+        let bulk_only = 9 + 9 + 2 * (7 + 6);
+        assert_eq!(configuration.guest.len(), bulk_only);
+        assert_eq!(configuration.guest[2..4], (bulk_only as u16).to_le_bytes());
+        assert_eq!(configuration.guest[9..], raw[9..bulk_only]);
+        assert_eq!(configuration.settings.len(), 1);
+        assert_eq!(configuration.settings[0].protocol, 0x50);
+        assert!(configuration.setting(0, 1).is_none());
+    }
+
+    #[test]
+    fn a_uas_only_interface_is_kept() {
+        let raw = uas_disk_configuration();
+        let mut uas_only = raw[..9].to_vec();
+        uas_only.extend_from_slice(&raw[9 + 9 + 2 * (7 + 6)..]);
+        uas_only[9 + 3] = 0;
+        let total = uas_only.len() as u16;
+        uas_only[2..4].copy_from_slice(&total.to_le_bytes());
+        let configuration = Configuration::parse(&uas_only).unwrap();
+        assert_eq!(configuration.guest, uas_only);
+        assert_eq!(configuration.settings[0].protocol, 0x62);
+    }
+
+    #[test]
+    fn a_yubikey_is_given_as_it_is() {
+        let raw = yubikey_configuration();
+        assert_eq!(Configuration::parse(&raw).unwrap().guest, raw);
+    }
+
     #[test]
     fn a_broken_configuration_is_refused() {
         let mut c = yubikey_configuration();
@@ -209,5 +313,7 @@ pub(crate) mod tests {
         // Shorter than it says.
         let c = yubikey_configuration();
         assert!(Configuration::parse(&c[..c.len() - 1]).is_err());
+        // Shorter than its own header.
+        assert!(Configuration::parse(&[10, 2, 9, 0, 0, 1, 0, 0x80, 0]).is_err());
     }
 }
