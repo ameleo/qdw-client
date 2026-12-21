@@ -3,6 +3,18 @@
 This file lists the changes in each release. The builds are available on the
 [releases page](https://github.com/ameleo/qdw-client/releases).
 
+## 0.1.4 — 2026-12-21
+
+USB 3 devices, and USB 3 disks in particular:
+
+- A USB 3 device is given to the virtual machine as such (SuperSpeed).
+- A USB 3 disk works in its classic mode (bulk-only): its UAS mode needs what RDPEUSB cannot
+  carry.
+- A device that refuses a command, as disks do, is no longer reset by the virtual machine.
+
+It installs as 0.1.3 does, below, or in the
+[changelog](https://github.com/ameleo/qdw-client/blob/main/CHANGELOG.md#013--2026-12-18).
+
 ## 0.1.3 — 2026-12-18
 
 The first release, for tests: the Windows client, in English and French. The
