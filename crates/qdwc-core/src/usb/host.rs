@@ -484,6 +484,11 @@ impl Host {
                 reply.status = status;
                 if reply.request_type & 0x80 != 0 {
                     reply.data = completion.data;
+                    if status == Status::Success
+                        && let Some(configuration) = self.configuration_read(&reply)
+                    {
+                        reply.data = configuration.guest.clone();
+                    }
                     reply.data.truncate(usize::from(reply.length));
                     reply.length = reply.data.len() as u16;
                 } else {
@@ -587,6 +592,16 @@ impl Host {
             }
         }
         actions
+    }
+
+    /// The configuration a guest's GET_DESCRIPTOR(CONFIGURATION) reads, if probed.
+    fn configuration_read(&self, request: &Control) -> Option<&Configuration> {
+        let get_configuration = request.request_type == 0x80
+            && request.request == 6
+            && request.value >> 8 == u16::from(descriptors::CONFIGURATION);
+        get_configuration
+            .then(|| self.configurations.get(usize::from(request.value as u8)))
+            .flatten()
     }
 
     fn probed(&mut self, step: Probe, completion: Completion, actions: &mut Vec<Action>) {
@@ -810,7 +825,9 @@ fn index(address: u8) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::super::descriptors::tests::{YUBIKEY_DEVICE, yubikey_configuration};
+    use super::super::descriptors::tests::{
+        YUBIKEY_DEVICE, uas_disk_configuration, yubikey_configuration,
+    };
     use super::super::redir::{Codec, cap};
     use super::*;
 
@@ -878,7 +895,7 @@ mod tests {
 
     /// A host past its probe of a YubiKey, the guest past the device's description.
     fn yubikey() -> (Host, Guest) {
-        let (host, guest, description) = probed(&YUBIKEY_DEVICE);
+        let (host, guest, description) = probed(&YUBIKEY_DEVICE, &yubikey_configuration());
         let Packet::EpInfo(endpoints) = &description[0].1 else {
             unreachable!()
         };
@@ -895,16 +912,15 @@ mod tests {
         (host, guest)
     }
 
-    /// A host past its probe of a device with the YubiKey's configuration and `device` as its
-    /// descriptor, the guest past the device's description, which it returns.
-    fn probed(device: &[u8; 18]) -> (Host, Guest, Vec<(u64, Packet)>) {
+    /// A host past its probe of a device with `device` and `configuration` as its descriptors,
+    /// the guest past the device's description, which it returns.
+    fn probed(device: &[u8; 18], configuration: &[u8]) -> (Host, Guest, Vec<(u64, Packet)>) {
         let (mut host, actions) = Host::new(Speed::Full);
         let mut guest = Guest::new();
         let packets = guest.read(&actions);
         assert!(matches!(packets[0].1, Packet::Hello { .. }));
         // The guest's hello comes before the descriptors are read: nothing is described yet.
         assert!(guest.read(&host.from_guest(&guest.hello())).is_empty());
-        let configuration = yubikey_configuration();
         let mut next = submitted(&actions);
         let mut description = Vec::new();
         while let Some((op, request)) = next.pop() {
@@ -951,7 +967,7 @@ mod tests {
         let mut device = YUBIKEY_DEVICE;
         device[2..4].copy_from_slice(&0x0320u16.to_le_bytes());
         device[7] = 9;
-        let (_, _, description) = probed(&device);
+        let (_, _, description) = probed(&device, &yubikey_configuration());
         let Packet::EpInfo(endpoints) = &description[0].1 else {
             unreachable!()
         };
@@ -961,6 +977,38 @@ mod tests {
             unreachable!()
         };
         assert_eq!(connect.speed, Speed::Super);
+    }
+
+    #[test]
+    fn the_guest_reads_a_disk_without_uas() {
+        let raw = uas_disk_configuration();
+        let (mut host, mut guest, _) = probed(&YUBIKEY_DEVICE, &raw);
+        let guest_total = 9 + 9 + 2 * (7 + 6);
+        for (id, length) in [(5, 9), (6, 255)] {
+            let get = Packet::ControlPacket(Control {
+                endpoint: 0x80,
+                request: 6,
+                request_type: 0x80,
+                status: Status::Success,
+                value: 0x0200,
+                index: 0,
+                length,
+                data: Vec::new(),
+            });
+            let submitted = submitted(&host.from_guest(&guest.codec.write(id, &get)));
+            // The device is read, what it gives replaced.
+            let replies = guest.read(&host.completed(
+                submitted[0].0,
+                read(&raw[..usize::from(length).min(raw.len())]),
+            ));
+            let (_, Packet::ControlPacket(reply)) = &replies[0] else {
+                panic!("{replies:?}")
+            };
+            let shown = usize::from(length).min(guest_total);
+            assert_eq!(usize::from(reply.length), shown);
+            assert_eq!(reply.data[2..4], (guest_total as u16).to_le_bytes());
+            assert_eq!(reply.data[9..], raw[9..shown]);
+        }
     }
 
     #[test]
