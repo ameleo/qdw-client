@@ -3,6 +3,14 @@
 This file lists the changes in each release. The builds are available on the
 [releases page](https://github.com/ameleo/qdw-client/releases).
 
+## 0.1.6 — 2026-12-22
+
+- The microphone asks Windows for its consent when it is turned on, as the cameras do: the
+  package was refused it silently, its switch off in the privacy settings.
+
+It installs as 0.1.3 does, in the
+[changelog](https://github.com/ameleo/qdw-client/blob/main/CHANGELOG.md#013--2026-12-18).
+
 ## 0.1.5 — 2026-12-21
 
 - Faster data channels: USB devices, the clipboard, printers and scanners. libwebrtc no longer
