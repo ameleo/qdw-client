@@ -122,11 +122,14 @@ pub fn others() -> Vec<(usize, HWND)> {
 /// Hands a picture of `screen` to its window, which draws it at `message`; dropped when the
 /// screen has no window.
 pub fn deliver(screen: usize, picture: renderer::Frame, message: u32) {
+    // One message for the pictures the window has not taken yet: the latest replaces them, and
+    // a window slower than its pictures does not pile up messages, which its input waits behind.
     let hwnd = with(screen, |s| {
-        if s.hwnd != 0 {
-            s.picture = Some(picture);
+        if s.hwnd == 0 {
+            return 0;
         }
-        s.hwnd
+        let waiting = s.picture.replace(picture).is_some();
+        if waiting { 0 } else { s.hwnd }
     });
     if hwnd != 0 {
         // SAFETY: posting to a window handle is allowed from any thread; a stale handle only

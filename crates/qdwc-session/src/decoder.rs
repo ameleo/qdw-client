@@ -12,7 +12,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -286,6 +286,8 @@ pub struct Decoder {
     units: mpsc::Sender<(Vec<u8>, bool)>,
     /// The access units sent and not yet taken by the decoder's thread.
     pending: Arc<AtomicUsize>,
+    /// Set when the decoder fell behind: its thread drops the units until the next keyframe.
+    skipping: Arc<AtomicBool>,
     device: SendDevice,
 }
 
@@ -310,6 +312,8 @@ impl Decoder {
         let device = SendDevice(device);
         let pending = Arc::new(AtomicUsize::new(0));
         let taken = pending.clone();
+        let skipping = Arc::new(AtomicBool::new(false));
+        let skip = skipping.clone();
         let _ = std::thread::Builder::new()
             .name("video-decoder".into())
             .spawn(move || {
@@ -318,6 +322,12 @@ impl Decoder {
                 let mut time = 0i64;
                 while let Ok((unit, keyframe)) = received.recv() {
                     taken.fetch_sub(1, Ordering::Relaxed);
+                    // Fallen behind: what waits is late, the stream goes on from its keyframe.
+                    if keyframe {
+                        skip.store(false, Ordering::Relaxed);
+                    } else if skip.load(Ordering::Relaxed) {
+                        continue;
+                    }
                     if session.is_none() {
                         if !keyframe {
                             continue;
@@ -367,6 +377,7 @@ impl Decoder {
         Self {
             units,
             pending,
+            skipping,
             device: ours,
         }
     }
@@ -378,9 +389,17 @@ impl Decoder {
         }
     }
 
-    /// Whether more than [`MAX_PENDING`] access units wait for the decoder.
+    /// Whether more than [`MAX_PENDING`] access units wait for the decoder, not counting those
+    /// it drops after [`Self::skip_to_keyframe`].
     pub fn behind(&self) -> bool {
-        self.pending.load(Ordering::Relaxed) > MAX_PENDING
+        !self.skipping.load(Ordering::Relaxed) && self.pending.load(Ordering::Relaxed) > MAX_PENDING
+    }
+
+    /// Drops the access units waiting, and those to come, until the next keyframe: after
+    /// falling behind, the stream starts again from the first keyframe, without the late
+    /// units before it making it fall behind once more.
+    pub fn skip_to_keyframe(&self) {
+        self.skipping.store(true, Ordering::Relaxed);
     }
 
     /// Whether the system removed the device this decodes on: a new decoder is then due.

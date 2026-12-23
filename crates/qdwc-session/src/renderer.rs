@@ -11,7 +11,7 @@
 
 use anyhow::{Context, Result, anyhow};
 use log::{info, warn};
-use windows::Win32::Foundation::{HMODULE, HWND};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D::D3D11_SRV_DIMENSION_TEXTURE2D;
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{
@@ -35,9 +35,11 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::Win32::Graphics::Dxgi::{
     DXGI_MWA_NO_ALT_ENTER, DXGI_PRESENT, DXGI_SCALING_NONE, DXGI_SWAP_CHAIN_DESC1,
-    DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT,
-    IDXGIDevice, IDXGIFactory2, IDXGISwapChain1,
+    DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT,
+    DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_USAGE_RENDER_TARGET_OUTPUT, IDXGIDevice, IDXGIFactory2,
+    IDXGISwapChain1, IDXGISwapChain2,
 };
+use windows::Win32::System::Threading::WaitForSingleObject;
 use windows::core::{Interface, PCSTR, s};
 
 /// The shaders: a triangle covering the viewport, and the YUV to RGB conversion.
@@ -150,7 +152,18 @@ pub struct Renderer {
     planes: Option<Planes>,
     copied: Option<Copied>,
     showing: Showing,
+    /// Signalled when the screen can take a new frame: a frame drawn before would wait for it,
+    /// in `Present` or at the next call on the device, and the hardware decoders, which share
+    /// the device, with it.
+    ready: HANDLE,
+    /// `ready` was waited for and no frame drawn since: the next one is drawn at once.
+    taken: bool,
+    /// A frame waits for `ready`: the latest picture, drawn when the screen takes it.
+    pub late: bool,
 }
+
+/// The swap chain's flags, the same at its creation and at each resize.
+const SWAP_CHAIN_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
 struct Shared(ID3D11Device, ID3D11DeviceContext);
 // SAFETY: the device is multithread protected; its immediate context is used by the window's
@@ -225,11 +238,17 @@ impl Renderer {
                     Scaling: DXGI_SCALING_NONE,
                     SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
                     AlphaMode: DXGI_ALPHA_MODE_IGNORE,
+                    Flags: SWAP_CHAIN_FLAGS.0 as u32,
                     ..Default::default()
                 },
                 None,
                 None,
             )?;
+            // One frame in flight at most: the window draws only when the screen takes it,
+            // the latest picture then, and never waits for the screen meanwhile.
+            let latency = swap_chain.cast::<IDXGISwapChain2>()?;
+            latency.SetMaximumFrameLatency(1)?;
+            let ready = latency.GetFrameLatencyWaitableObject();
             // Alt+Enter goes to the guest; full screen is ours.
             factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER)?;
             let vs_code = compile(s!("vs"), s!("vs_4_0"))?;
@@ -270,6 +289,9 @@ impl Renderer {
                 planes: None,
                 copied: None,
                 showing: Showing::Nothing,
+                ready,
+                taken: false,
+                late: false,
             })
         }
     }
@@ -450,6 +472,25 @@ impl Renderer {
         })
     }
 
+    /// Whether the screen takes a frame now. The wait is taken: it holds until a frame is
+    /// drawn.
+    pub fn ready(&mut self) -> bool {
+        // SAFETY: a wait of no time on the swap chain's own object.
+        self.taken = self.taken || unsafe { WaitForSingleObject(self.ready, 0) == WAIT_OBJECT_0 };
+        self.taken
+    }
+
+    /// The object signalled when the screen takes a frame, for a message loop to wait on; `None`
+    /// when the wait is taken already.
+    pub fn waitable(&self) -> Option<HANDLE> {
+        (!self.taken).then_some(self.ready)
+    }
+
+    /// The object of [`Self::waitable`] was waited for.
+    pub fn take_ready(&mut self) {
+        self.taken = true;
+    }
+
     /// The window's client area changed size.
     pub fn resize(&mut self) -> Result<()> {
         self.target = None;
@@ -457,13 +498,14 @@ impl Renderer {
         unsafe {
             self.context.OMSetRenderTargets(None, None);
             self.swap_chain
-                .ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+                .ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, SWAP_CHAIN_FLAGS)?;
         }
         Ok(())
     }
 
     /// Draws the latest picture letterboxed at (x, y, width, height) in a black client area of
-    /// `client` size, and presents it. An error means the device is gone: make a new renderer.
+    /// `client` size, and presents it, once [`Self::ready`] said so. An error means the device
+    /// is gone: make a new renderer.
     pub fn draw(&mut self, client: (i32, i32), at: (i32, i32, i32, i32)) -> Result<()> {
         // SAFETY: COM calls on our device, context and swap chain, on the window's thread.
         unsafe {
@@ -512,9 +554,11 @@ impl Renderer {
                     .PSSetSamplers(0, Some(std::slice::from_ref(&self.sampler)));
                 self.context.Draw(3, 0);
             }
-            // No wait for the vertical blank: the newest picture replaces a queued one.
+            // No wait for the vertical blank: the screen was ready for this frame.
             self.swap_chain.Present(0, DXGI_PRESENT(0)).ok()?;
         }
+        self.taken = false;
+        self.late = false;
         Ok(())
     }
 }
@@ -528,6 +572,8 @@ impl Drop for Renderer {
         self.target = None;
         self.planes = None;
         self.copied = None;
+        // SAFETY: the swap chain's object, ours to close, once.
+        let _ = unsafe { CloseHandle(self.ready) };
         // SAFETY: the swap chain is dropped once, here, and never used after; the context
         // calls are plain ones on the window's thread, which owns the renderers. Every draw
         // binds its whole state again, so clearing it is harmless to the other renderers.
