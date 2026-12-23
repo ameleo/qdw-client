@@ -206,6 +206,17 @@ struct Stats {
     waiting_channel: Duration,
     /// The first guest message not answered yet, as it came out of the channel.
     received_at: Option<Instant>,
+    /// The last one, and how many came since the first.
+    last_received_at: Option<Instant>,
+    unanswered: u32,
+    /// Of `inside`: from the first guest message to the last before the answer, the time the
+    /// rest of a transfer takes to come; then from the last to the answer, this client and the
+    /// device.
+    receiving: Duration,
+    after_last: Duration,
+    /// Guest messages answered, and their bytes.
+    messages: u32,
+    message_bytes: u64,
     /// The last answer, as it went into the channel, until the guest's next message.
     answered_at: Option<Instant>,
     /// From a guest message to the answer: this client and the device.
@@ -240,6 +251,12 @@ impl Stats {
             most_in_flight: 0,
             waiting_channel: Duration::ZERO,
             received_at: None,
+            last_received_at: None,
+            unanswered: 0,
+            receiving: Duration::ZERO,
+            after_last: Duration::ZERO,
+            messages: 0,
+            message_bytes: 0,
             answered_at: None,
             inside: Duration::ZERO,
             inside_count: 0,
@@ -283,13 +300,16 @@ impl Stats {
         }
     }
 
-    /// A message of the guest came out of the channel at `at`.
-    fn received(&mut self, at: Instant) {
+    /// A message of the guest, `bytes` long, came out of the channel at `at`.
+    fn received(&mut self, at: Instant, bytes: usize) {
         if let Some(sent) = self.answered_at.take() {
             self.outside += at.saturating_duration_since(sent);
             self.outside_count += 1;
         }
         self.received_at.get_or_insert(at);
+        self.last_received_at = Some(at);
+        self.unanswered += 1;
+        self.message_bytes += bytes as u64;
     }
 
     /// An answer to the guest went into the channel.
@@ -298,6 +318,11 @@ impl Stats {
         if let Some(received) = self.received_at.take() {
             self.inside += now - received;
             self.inside_count += 1;
+            if let Some(last) = self.last_received_at.take() {
+                self.receiving += last.saturating_duration_since(received);
+                self.after_last += now.saturating_duration_since(last);
+            }
+            self.messages += std::mem::take(&mut self.unanswered);
         }
         self.answered_at = Some(now);
     }
@@ -332,12 +357,25 @@ impl Stats {
                 average_ms(self.outside, self.outside_count),
                 self.outside_count,
             );
+            debug!(
+                "USB: device {id}: of which {:.2} ms from the first guest message to the last \
+                 before the answer, {:.2} ms from the last to the answer; {:.1} guest messages \
+                 of {} bytes on average per answer",
+                average_ms(self.receiving, self.inside_count),
+                average_ms(self.after_last, self.inside_count),
+                f64::from(self.messages) / f64::from(self.inside_count.max(1)),
+                self.message_bytes / u64::from(self.messages.max(1)),
+            );
         }
         let in_flight = std::mem::take(&mut self.in_flight);
         let idle_since = self.idle_since;
         let received_at = self.received_at;
+        let last_received_at = self.last_received_at;
+        let unanswered = self.unanswered;
         let answered_at = self.answered_at;
         *self = Self::new();
+        self.last_received_at = last_received_at;
+        self.unanswered = unanswered;
         self.in_flight = in_flight;
         self.idle_since = idle_since;
         self.received_at = received_at;
@@ -444,7 +482,7 @@ impl Devices {
                 let Some(mut entry) = self.entries.remove(&d.device) else {
                     return;
                 };
-                entry.stats.received(at);
+                entry.stats.received(at, d.bytes.len());
                 let actions = match entry.host.as_mut() {
                     Some(host) => host.from_guest(&d.bytes),
                     None => Vec::new(),
