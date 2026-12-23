@@ -50,22 +50,24 @@ use log::{error, info, warn};
 use qdw_protocol::v1::Button;
 use qdwc_core::signalling::Login;
 use windows::Win32::Foundation::POINT;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::INFINITE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CANCEL, VK_CONTROL, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, GetSystemMenu, MF_SEPARATOR, MF_STRING, WM_CLOSE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
-    IDC_ARROW, IsIconic, LoadCursorW, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-    SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, SetWindowTextW, TranslateMessage, WINDOW_EX_STYLE,
-    WM_APP, WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WM_SIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
+    CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, IDC_ARROW,
+    IsIconic, LoadCursorW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE,
+    PeekMessageW, PostMessageW, PostQuitMessage, QS_ALLINPUT, RegisterClassW, SWP_NOMOVE,
+    SWP_NOZORDER, SetWindowPos, SetWindowTextW, TranslateMessage, WINDOW_EX_STYLE, WM_APP,
+    WM_DESTROY, WM_ERASEBKGND, WM_PAINT, WM_QUIT, WM_SIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW,
     WS_VISIBLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -447,14 +449,7 @@ fn run() -> Result<()> {
         }
     });
 
-    let mut msg = MSG::default();
-    // SAFETY: a standard message loop on the thread that created the window.
-    unsafe {
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
+    run_messages();
     input::remove_hook();
     // The window closed:the session closes cleanly, so the server takes it as an end and not
     // as a loss, within a moment.
@@ -462,6 +457,49 @@ fn run() -> Result<()> {
     QUIT.notify_one();
     let _ = done.recv_timeout(CLOSE_WAIT + std::time::Duration::from_millis(500));
     Ok(())
+}
+
+/// The window thread's message loop, which also draws the pictures that waited for their
+/// screen as soon as it takes them; until `WM_QUIT`.
+fn run_messages() {
+    /// What `MsgWaitForMultipleObjectsEx` takes, besides the messages.
+    const MAXIMUM_WAIT_OBJECTS: usize = 64;
+    let mut msg = MSG::default();
+    loop {
+        let late: Vec<(isize, HANDLE)> = RENDERERS.with_borrow(|renderers| {
+            renderers
+                .iter()
+                .filter(|(_, r)| r.late)
+                .filter_map(|(&key, r)| Some((key, r.waitable()?)))
+                .take(MAXIMUM_WAIT_OBJECTS - 1)
+                .collect()
+        });
+        let handles: Vec<HANDLE> = late.iter().map(|&(_, h)| h).collect();
+        // SAFETY: the handles are the renderers' own, alive while the loop holds no message.
+        let woken = unsafe {
+            MsgWaitForMultipleObjectsEx(Some(&handles), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+        };
+        if let Some(&(key, _)) = late.get(woken.0.wrapping_sub(WAIT_OBJECT_0.0) as usize) {
+            // The screen takes the frame that waited: drawn now.
+            RENDERERS.with_borrow_mut(|renderers| {
+                renderers.get_mut(&key).map(renderer::Renderer::take_ready)
+            });
+            let hwnd = HWND(key as *mut _);
+            if let Some(screen) = screens::screen_of(hwnd) {
+                render(hwnd, screen, None);
+            }
+        }
+        // SAFETY: a standard message pump on the thread that created the windows.
+        unsafe {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                if msg.message == WM_QUIT {
+                    return;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
 }
 
 /// Makes the session follow `chosen`, at once: the clipboard and the Windows keys read them
@@ -1303,12 +1341,13 @@ async fn show(mut stream: NativeVideoStream, screen: usize) {
                 screens::set_software(screen, false);
             }
             // A decoder that falls behind would make the picture later and later: what it
-            // has waiting is decoded, then the stream starts again from a keyframe.
+            // has waiting is dropped, and the stream starts again from a keyframe.
             if !unit.keyframe
                 && !failed.load(Ordering::Relaxed)
-                && hardware.as_ref().is_some_and(|(_, d)| d.behind())
+                && let Some((_, decoder)) = hardware.as_ref().filter(|(_, d)| d.behind())
             {
                 warn!("screen {screen}: the decoder falls behind, waiting for a keyframe");
+                decoder.skip_to_keyframe();
                 failed.store(true, Ordering::Relaxed);
             }
             if unit.keyframe {
@@ -1770,7 +1809,9 @@ fn relative_button(hwnd: HWND, button: Button, down: bool) {
 }
 
 /// Uploads `picture` if any, then draws `screen`'s latest one letterboxed in `hwnd` and
-/// presents it. A lost device is replaced at the next picture (see `shared_device`).
+/// presents it if the screen takes a frame now, or once it does (see `run_messages`): the
+/// window never waits for the screen, and a newer picture replaces one not drawn yet. A lost
+/// device is replaced at the next picture (see `shared_device`).
 fn render(hwnd: HWND, screen: usize, picture: Option<&renderer::Frame>) {
     let mut client = RECT::default();
     // SAFETY: valid out-pointer, our own window.
@@ -1796,9 +1837,14 @@ fn render(hwnd: HWND, screen: usize, picture: Option<&renderer::Frame>) {
             },
         };
         let started = std::time::Instant::now();
-        let drawn = picture
-            .map_or(Ok(()), |p| r.upload(p))
-            .and_then(|()| r.draw((cw, ch), at));
+        let drawn = picture.map_or(Ok(()), |p| r.upload(p)).and_then(|()| {
+            if r.ready() {
+                r.draw((cw, ch), at)
+            } else {
+                r.late = true;
+                Ok(())
+            }
+        });
         match drawn {
             Ok(()) => log::trace!("drawn in {:?}", started.elapsed()),
             Err(e) => {
@@ -1823,7 +1869,10 @@ fn blank() {
 
 /// Draws the picture waiting for `screen`, in `hwnd`.
 fn picture(hwnd: HWND, screen: usize) {
-    let picture = screens::take_picture(screen);
+    let Some(picture) = screens::take_picture(screen) else {
+        return;
+    };
+    let picture = Some(picture);
     if let Some(size) = picture.as_ref().map(renderer::Frame::size)
         && screens::fit(screen, size)
     {
