@@ -30,6 +30,9 @@ use crate::tls::Fingerprint;
 const SIGN_IN_TIME: Duration = Duration::from_secs(300);
 /// How long a request to the broker may take.
 const REQUEST_TIME: Duration = Duration::from_secs(15);
+/// How long a connection to the sign-in's callback has to send its request: one that sends
+/// nothing would keep the browser's from being read.
+const CALLBACK_READ_TIME: Duration = Duration::from_secs(5);
 /// An access token is renewed this long before it expires: a ticket asked with it must not
 /// meet its end on the way.
 const EXPIRY_MARGIN: Duration = Duration::from_secs(30);
@@ -311,14 +314,41 @@ impl Broker {
     }
 }
 
-/// Waits for the browser on `listener` to come back with the code for `state`. Requests for
-/// anything else (a favicon) get a 404; a wrong state, or the broker's refusal, fails.
+/// Waits for the browser on `listener` to come back with the code for `state`, each connection
+/// read apart: a browser's preconnection that sends nothing holds no other. Requests for
+/// anything else (a favicon) get a 404, those with another state a 400 (any program of this
+/// machine may connect: it cannot end the sign-in); the broker's refusal fails.
 async fn callback(listener: &tokio::net::TcpListener, state: &str) -> Result<String> {
+    let mut connections = tokio::task::JoinSet::new();
     loop {
-        let (mut stream, _) = listener.accept().await?;
-        let mut request = Vec::new();
-        let mut buffer = [0u8; 2048];
-        // The request line and headers: a browser sends no body with its GET.
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (stream, _) = accepted?;
+                if connections.len() < MAX_CALLBACK_CONNECTIONS {
+                    connections.spawn(callback_request(stream, state.to_owned()));
+                }
+            }
+            Some(done) = connections.join_next() => {
+                if let Ok(Some(answer)) = done {
+                    return answer;
+                }
+            }
+        }
+    }
+}
+
+/// Connections to the sign-in's callback read at once; any more are closed.
+const MAX_CALLBACK_CONNECTIONS: usize = 16;
+
+/// One connection to the sign-in's callback: the answer it brings, if it is the browser's.
+async fn callback_request(
+    mut stream: tokio::net::TcpStream,
+    state: String,
+) -> Option<Result<String>> {
+    let mut request = Vec::new();
+    let mut buffer = [0u8; 2048];
+    // The request line and headers: a browser sends no body with its GET.
+    tokio::time::timeout(CALLBACK_READ_TIME, async {
         while !request.windows(4).any(|w| w == b"\r\n\r\n") && request.len() < 16 * 1024 {
             let n = match stream.read(&mut buffer).await {
                 Ok(0) | Err(_) => break,
@@ -326,44 +356,52 @@ async fn callback(listener: &tokio::net::TcpListener, state: &str) -> Result<Str
             };
             request.extend_from_slice(&buffer[..n]);
         }
-        let head = String::from_utf8_lossy(&request);
-        let target = head
-            .lines()
-            .next()
-            .and_then(|line| line.strip_prefix("GET "))
-            .and_then(|rest| rest.split(' ').next())
-            .unwrap_or("");
-        let Some(query) = target.strip_prefix("/cb?") else {
-            let _ = stream
-                .write_all(
-                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                )
-                .await;
-            continue;
-        };
-        let answer = answer_of(query, state);
-        let page = match &answer {
-            Ok(_) => t!("sign_in.done"),
-            Err(_) => t!("sign_in.failed"),
-        };
-        let language = crate::locale::current();
-        let body = format!(
-            "<!DOCTYPE html><html lang=\"{language}\"><head><meta charset=\"utf-8\"><title>qdwc</title></head>\
-             <body style=\"font-family:'Segoe UI',sans-serif;margin:3em\"><p>{page}</p></body></html>"
-        );
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
-             Cache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        let _ = stream.write_all(response.as_bytes()).await;
-        let _ = stream.shutdown().await;
-        return answer;
-    }
+    })
+    .await
+    .ok()?;
+    let head = String::from_utf8_lossy(&request);
+    let target = head
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("GET "))
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap_or("");
+    let Some(query) = target.strip_prefix("/cb?") else {
+        refuse(&mut stream, "404 Not Found").await;
+        return None;
+    };
+    let Some(answer) = answer_of(query, &state) else {
+        refuse(&mut stream, "400 Bad Request").await;
+        return None;
+    };
+    let page = match &answer {
+        Ok(_) => t!("sign_in.done"),
+        Err(_) => t!("sign_in.failed"),
+    };
+    let language = crate::locale::current();
+    let body = format!(
+        "<!DOCTYPE html><html lang=\"{language}\"><head><meta charset=\"utf-8\"><title>qdwc</title></head>\
+         <body style=\"font-family:'Segoe UI',sans-serif;margin:3em\"><p>{page}</p></body></html>"
+    );
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
+         Cache-Control: no-store\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream.write_all(response.as_bytes()).await;
+    let _ = stream.shutdown().await;
+    Some(answer)
 }
 
-/// The code in the callback's `query`, once its state is checked.
-fn answer_of(query: &str, state: &str) -> Result<String> {
+/// Answers a request to the callback with `status` alone.
+async fn refuse(stream: &mut tokio::net::TcpStream, status: &str) {
+    let response = format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    let _ = stream.write_all(response.as_bytes()).await;
+}
+
+/// The code in the callback's `query`, or the broker's refusal; `None` when it has another
+/// state, not this sign-in's.
+fn answer_of(query: &str, state: &str) -> Option<Result<String>> {
     let mut code = None;
     let mut returned = None;
     let mut error = None;
@@ -378,16 +416,19 @@ fn answer_of(query: &str, state: &str) -> Result<String> {
         }
     }
     if returned.as_deref() != Some(state) {
-        return Err(anyhow!("the sign-in came back with another state"));
+        info!("sign-in: a callback with another state, ignored");
+        return None;
     }
     if let Some(error) = error {
-        return Err(match error.as_str() {
+        return Some(Err(match error.as_str() {
             "access_denied" => anyhow!("the broker refused the sign-in"),
             _ => anyhow!("the sign-in failed: {error}"),
-        });
+        }));
     }
-    code.filter(|c| !c.is_empty())
-        .ok_or_else(|| anyhow!("the sign-in came back without a code"))
+    Some(
+        code.filter(|c| !c.is_empty())
+            .ok_or_else(|| anyhow!("the sign-in came back without a code")),
+    )
 }
 
 pub(crate) fn percent_decoded(value: &str) -> String {
@@ -445,13 +486,48 @@ mod tests {
 
     #[test]
     fn the_callback_s_state_is_checked() {
-        assert_eq!(answer_of("state=s1&code=abc", "s1").unwrap(), "abc");
-        assert!(answer_of("state=other&code=abc", "s1").is_err());
-        assert!(answer_of("state=s1&error=access_denied", "s1").is_err());
-        assert!(answer_of("state=s1", "s1").is_err());
         assert_eq!(
-            answer_of("code=a%2Bb%20c&state=s%3D1", "s=1").unwrap(),
+            answer_of("state=s1&code=abc", "s1").unwrap().unwrap(),
+            "abc"
+        );
+        assert!(answer_of("state=other&code=abc", "s1").is_none());
+        assert!(answer_of("code=abc", "s1").is_none());
+        assert!(
+            answer_of("state=s1&error=access_denied", "s1")
+                .unwrap()
+                .is_err()
+        );
+        assert!(answer_of("state=s1", "s1").unwrap().is_err());
+        assert_eq!(
+            answer_of("code=a%2Bb%20c&state=s%3D1", "s=1")
+                .unwrap()
+                .unwrap(),
             "a+b c"
         );
+    }
+
+    #[tokio::test]
+    async fn the_callback_outlasts_idle_and_stray_connections() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let waiting = tokio::spawn(async move { callback(&listener, "s1").await });
+        // A connection that sends nothing, then one with another state.
+        let _idle = tokio::net::TcpStream::connect(address).await.unwrap();
+        let mut stray = tokio::net::TcpStream::connect(address).await.unwrap();
+        stray
+            .write_all(b"GET /cb?state=other&code=x HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut browser = tokio::net::TcpStream::connect(address).await.unwrap();
+        browser
+            .write_all(b"GET /cb?state=s1&code=abc HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut answer = String::new();
+        stray.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+        assert_eq!(waiting.await.unwrap().unwrap(), "abc");
     }
 }

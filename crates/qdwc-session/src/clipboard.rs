@@ -627,7 +627,9 @@ pub fn render_all(hwnd: HWND) {
 }
 
 /// A device-independent bitmap (CF_DIB) as PNG: 24 and 32 bits per pixel, the formats
-/// applications put on the clipboard.
+/// applications put on the clipboard, with or without colour masks (BI_BITFIELDS, after a
+/// BITMAPINFOHEADER or in a larger header) and the optional colour table (`biClrUsed`) that
+/// comes before the pixels.
 fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
     if dib.len() < size_of::<BITMAPINFOHEADER>() {
         return None;
@@ -640,15 +642,47 @@ fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
     if width <= 0 || height == 0 || !(bpp == 24 || bpp == 32) {
         return None;
     }
-    let mut offset = header.biSize as usize;
-    if header.biCompression == BI_BITFIELDS.0 && header.biSize == 40 {
-        offset += 12; // three colour masks follow the header
-    } else if header.biCompression != BI_RGB.0 && header.biCompression != BI_BITFIELDS.0 {
+    let size = header.biSize as usize;
+    let word = |at: usize| {
+        dib.get(at..at + 4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    // Red, green, blue, alpha: BI_RGB's, the top byte being alpha or nothing (see below).
+    let mut masks = [0x00ff_0000, 0x0000_ff00, 0x0000_00ff, 0xff00_0000];
+    let mut offset = size;
+    if header.biCompression == BI_BITFIELDS.0 {
+        if bpp != 32 {
+            return None;
+        }
+        // In the header from BITMAPV2INFOHEADER on, after it for a BITMAPINFOHEADER.
+        let at = if size >= 52 { 40 } else { size };
+        for (k, mask) in masks.iter_mut().take(3).enumerate() {
+            *mask = word(at + 4 * k)?;
+        }
+        masks[3] = if size >= 56 {
+            word(52)?
+        } else {
+            !(masks[0] | masks[1] | masks[2])
+        };
+        if size < 52 {
+            offset += 12;
+        }
+    } else if header.biCompression != BI_RGB.0 {
         return None;
     }
+    // A colour table, of no use above 8 bits per pixel, may still come first.
+    offset = offset.checked_add((header.biClrUsed as usize).checked_mul(4)?)?;
     let (w, h) = (width as usize, height.unsigned_abs() as usize);
-    let stride = (w * usize::from(bpp) / 8).div_ceil(4) * 4;
-    let pixels = dib.get(offset..offset + stride * h)?;
+    let stride = w.checked_mul(usize::from(bpp) / 8)?.div_ceil(4) * 4;
+    let pixels = dib.get(offset..offset.checked_add(stride.checked_mul(h)?)?)?;
+    let channel = |pixel: u32, mask: u32| -> Option<u8> {
+        if mask == 0 {
+            return None;
+        }
+        let bits = (mask >> mask.trailing_zeros()).count_ones();
+        let value = u64::from((pixel & mask) >> mask.trailing_zeros());
+        Some((value * 255 / ((1u64 << bits) - 1)) as u8)
+    };
     let mut rgba = Vec::with_capacity(w * h * 4);
     let mut any_alpha = false;
     for row in 0..h {
@@ -657,9 +691,19 @@ fn dib_to_png(dib: &[u8]) -> Option<Vec<u8>> {
         let line = &pixels[src * stride..src * stride + stride];
         for x in 0..w {
             let p = &line[x * usize::from(bpp) / 8..];
-            let alpha = if bpp == 32 { p[3] } else { 255 };
+            let pixel = if bpp == 32 {
+                u32::from_le_bytes([p[0], p[1], p[2], p[3]])
+            } else {
+                u32::from_le_bytes([p[0], p[1], p[2], 0])
+            };
+            let [r, g, b] = [0, 1, 2].map(|k| channel(pixel, masks[k]).unwrap_or(0));
+            let alpha = if bpp == 32 {
+                channel(pixel, masks[3]).unwrap_or(255)
+            } else {
+                255
+            };
             any_alpha |= alpha != 0;
-            rgba.extend_from_slice(&[p[2], p[1], p[0], alpha]);
+            rgba.extend_from_slice(&[r, g, b, alpha]);
         }
     }
     if !any_alpha {
@@ -869,6 +913,64 @@ mod tests {
         let crc = crc32(&png_data[12..29]);
         png_data[29..33].copy_from_slice(&crc.to_be_bytes());
         assert_eq!(png_to_dib(&png_data), None);
+    }
+
+    /// The pixels of a PNG, as RGBA.
+    fn decoded(png_data: Vec<u8>) -> Vec<u8> {
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(png_data));
+        decoder.set_transformations(png::Transformations::EXPAND);
+        let mut reader = decoder.read_info().unwrap();
+        let mut out = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut out).unwrap();
+        out
+    }
+
+    /// A 2x1 top-down DIB: a 40-byte header, then `extra` (masks, colour table), then `pixels`.
+    fn dib(bpp: u16, compression: u32, clr_used: u32, extra: &[u8], pixels: &[u8]) -> Vec<u8> {
+        let header = BITMAPINFOHEADER {
+            biSize: 40,
+            biWidth: 2,
+            biHeight: -1,
+            biPlanes: 1,
+            biBitCount: bpp,
+            biCompression: compression,
+            biClrUsed: clr_used,
+            ..Default::default()
+        };
+        // SAFETY: a plain C struct, read as its bytes.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                std::ptr::from_ref(&header).cast::<u8>(),
+                size_of::<BITMAPINFOHEADER>(),
+            )
+        };
+        [bytes, extra, pixels].concat()
+    }
+
+    #[test]
+    fn a_dib_s_colour_table_and_masks_are_read() {
+        // 24 bits, a colour table of two entries before the pixels (BGR, padded to 8 bytes).
+        let table = [9u8; 8];
+        let png = dib_to_png(&dib(24, BI_RGB.0, 2, &table, &[1, 2, 3, 4, 5, 6, 0, 0])).unwrap();
+        assert_eq!(decoded(png), [3, 2, 1, 255, 6, 5, 4, 255]);
+        // 32 bits, masks for R in the low byte, B in the third: RGBA in memory.
+        let masks: Vec<u8> = [0x0000_00ffu32, 0x0000_ff00, 0x00ff_0000]
+            .iter()
+            .flat_map(|m| m.to_le_bytes())
+            .collect();
+        let pixels = [10, 20, 30, 0, 40, 50, 60, 0];
+        let png = dib_to_png(&dib(32, BI_BITFIELDS.0, 0, &masks, &pixels)).unwrap();
+        assert_eq!(decoded(png), [10, 20, 30, 255, 40, 50, 60, 255]);
+        // 32 bits, 5-6-5 masks: each channel widened to 8 bits.
+        let masks: Vec<u8> = [0xf800u32, 0x07e0, 0x001f]
+            .iter()
+            .flat_map(|m| m.to_le_bytes())
+            .collect();
+        let white_black = [0xff, 0xff, 0, 0, 0, 0, 0, 0];
+        let png = dib_to_png(&dib(32, BI_BITFIELDS.0, 0, &masks, &white_black)).unwrap();
+        assert_eq!(decoded(png), [255, 255, 255, 255, 0, 0, 0, 255]);
+        // Too short for its colour table.
+        assert!(dib_to_png(&dib(24, BI_RGB.0, 1000, &table, &[0; 8])).is_none());
     }
 
     #[test]

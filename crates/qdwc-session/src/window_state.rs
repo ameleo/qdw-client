@@ -75,8 +75,43 @@ fn within(rect: RECT, work: RECT) -> RECT {
     }
 }
 
-/// The work area of the screen `rect` is on, or of the main screen when it is on none.
-fn work_area(rect: &RECT) -> Option<RECT> {
+/// A screen: its work area and its whole area, in screen coordinates.
+#[derive(Debug, Clone, Copy)]
+struct Screen {
+    work: RECT,
+    whole: RECT,
+}
+
+impl Screen {
+    /// How far its workspace coordinates are from screen coordinates: its task bar's size,
+    /// when on its top or left.
+    fn workspace_offset(&self) -> (i32, i32) {
+        (
+            self.work.left - self.whole.left,
+            self.work.top - self.whole.top,
+        )
+    }
+}
+
+fn moved(rect: RECT, (dx, dy): (i32, i32)) -> RECT {
+    RECT {
+        left: rect.left + dx,
+        top: rect.top + dy,
+        right: rect.right + dx,
+        bottom: rect.bottom + dy,
+    }
+}
+
+/// The kept `rect` (workspace coordinates) brought within `screen`, in workspace coordinates
+/// too: compared with the work area in screen coordinates, a window under a task bar on top
+/// would be brought down by its height at each session.
+fn placed(rect: RECT, screen: Screen) -> RECT {
+    let (dx, dy) = screen.workspace_offset();
+    moved(within(moved(rect, (dx, dy)), screen.work), (-dx, -dy))
+}
+
+/// The screen `rect` is on, or the main screen when it is on none.
+fn work_area(rect: &RECT) -> Option<Screen> {
     // SAFETY: plain queries with valid pointers.
     unsafe {
         let mut monitor = MonitorFromRect(rect, MONITOR_DEFAULTTONULL);
@@ -89,7 +124,10 @@ fn work_area(rect: &RECT) -> Option<RECT> {
         };
         GetMonitorInfoW(monitor, &mut info)
             .as_bool()
-            .then_some(info.rcWork)
+            .then_some(Screen {
+                work: info.rcWork,
+                whole: info.rcMonitor,
+            })
     }
 }
 
@@ -107,17 +145,18 @@ pub fn restore(hwnd: HWND, server: &str) -> bool {
         return kept.is_some_and(|k| k.fullscreen);
     }
     let rect = match &kept {
-        // Workspace coordinates match screen coordinates but for a task bar on the top or left
-        // of the main screen: near enough to pick the screen.
+        // Workspace coordinates are off screen coordinates by a task bar at most: near enough
+        // to pick the screen.
         Some(kept) => match work_area(&kept.rect) {
-            Some(work) => within(kept.rect, work),
+            Some(screen) => placed(kept.rect, screen),
             None => return kept.fullscreen,
         },
         None => {
-            let Some(work) = main_work_area() else {
+            let Some(screen) = main_work_area() else {
                 return false;
             };
-            centred(placement.rcNormalPosition, work)
+            let (dx, dy) = screen.workspace_offset();
+            moved(centred(placement.rcNormalPosition, screen.work), (-dx, -dy))
         }
     };
     // Placed, still hidden: it shows once connected.
@@ -129,7 +168,7 @@ pub fn restore(hwnd: HWND, server: &str) -> bool {
 }
 
 /// The work area of the main screen.
-fn main_work_area() -> Option<RECT> {
+fn main_work_area() -> Option<Screen> {
     work_area(&RECT::default())
 }
 
@@ -254,6 +293,29 @@ mod tests {
             right: x + w,
             bottom: y + h,
         }
+    }
+
+    #[test]
+    fn a_window_under_a_task_bar_on_top_stays_put() {
+        // A 48-pixel task bar on top: workspace (0, 0) is the screen's (0, 48).
+        let screen = Screen {
+            work: rect(0, 48, 1920, 1032),
+            whole: rect(0, 0, 1920, 1080),
+        };
+        let kept = rect(0, 0, 1280, 720);
+        let p = placed(kept, screen);
+        assert_eq!((p.left, p.top, p.right, p.bottom), (0, 0, 1280, 720));
+        assert_eq!(placed(p, screen).top, 0);
+        // Too tall: brought within the work area, its top under the bar.
+        let p = placed(rect(0, 0, 1280, 1080), screen);
+        assert_eq!((p.top, p.bottom), (0, 1032));
+        // A task bar on the left of a screen on the right.
+        let screen = Screen {
+            work: rect(1980, 0, 1860, 1080),
+            whole: rect(1920, 0, 1920, 1080),
+        };
+        let p = placed(rect(1920, 10, 800, 600), screen);
+        assert_eq!((p.left, p.top), (1920, 10));
     }
 
     #[test]
