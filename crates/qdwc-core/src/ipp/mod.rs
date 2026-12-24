@@ -746,16 +746,13 @@ async fn relay(
     };
     let response = http::post(client, uri, body)?.send().await?;
     let http_status = u32::from(response.status().as_u16());
-    let body = response.bytes().await?;
-    anyhow::ensure!(
-        body.len() <= MAX_BODY,
-        "the printer's response is too large ({} bytes)",
-        body.len()
-    );
+    let body = http::body(response, MAX_BODY)
+        .await
+        .context("the printer's response")?;
     Ok(IppResponse {
         exchange,
         http_status,
-        body: body.to_vec(),
+        body,
         ..Default::default()
     })
 }

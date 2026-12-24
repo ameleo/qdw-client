@@ -81,29 +81,54 @@ pub async fn fetch(
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_owned();
+    let body = body(response, max).await.context("the file")?;
+    Ok((status, content_type, body))
+}
+
+/// IPP's port, for `ipp` and `ipps` alike (RFC 8010 section 4.1, RFC 7472 section 4).
+const IPP_PORT: u16 = 631;
+
+/// The HTTP URL of a printer's IPP URI: on port 631 when the URI has none, not on HTTP's.
+pub fn url_of(uri: &str) -> Option<String> {
+    let (scheme, rest) = if let Some(rest) = uri.strip_prefix("ipps://") {
+        ("https", rest)
+    } else {
+        ("http", uri.strip_prefix("ipp://")?)
+    };
+    let (authority, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    // A port is digits after the last colon, past an IPv6 address's brackets.
+    let has_port = authority
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()));
+    if has_port {
+        Some(format!("{scheme}://{rest}"))
+    } else {
+        let host = authority.strip_suffix(':').unwrap_or(authority);
+        Some(format!("{scheme}://{host}:{IPP_PORT}{path}"))
+    }
+}
+
+/// How much of a printer's or scanner's description is read: far more than any gives.
+const MAX_DESCRIPTION: usize = 1024 * 1024;
+
+/// The body of `response`, at most `max` bytes: read as it comes, so that a body without end
+/// is cut short rather than taken whole.
+pub async fn body(mut response: reqwest::Response, max: usize) -> Result<Vec<u8>> {
     if let Some(length) = response.content_length() {
         ensure!(
             length <= max as u64,
-            "the file is too large ({length} bytes)"
+            "the body is too large ({length} bytes)"
         );
     }
-    let body = response.bytes().await?;
-    ensure!(
-        body.len() <= max,
-        "the file is too large ({} bytes)",
-        body.len()
-    );
-    Ok((status, content_type, body.to_vec()))
-}
-
-/// The HTTP URL of a printer's IPP URI.
-pub fn url_of(uri: &str) -> Option<String> {
-    if let Some(rest) = uri.strip_prefix("ipps://") {
-        Some(format!("https://{rest}"))
-    } else {
-        uri.strip_prefix("ipp://")
-            .map(|rest| format!("http://{rest}"))
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            body.len() + chunk.len() <= max,
+            "the body is too large (over {max} bytes)"
+        );
+        body.extend_from_slice(&chunk);
     }
+    Ok(body)
 }
 
 /// POSTs `body` to the printer `uri`.
@@ -263,14 +288,13 @@ pub async fn scanner_on_host(client: &reqwest::Client, printer: &Printer) -> Opt
 
 /// The UUID an eSCL scanner gives in its capabilities, if any.
 async fn scanner_uuid(client: &reqwest::Client, root: &str) -> Result<Option<String>> {
-    let body = client
+    let response = client
         .get(format!("{root}/ScannerCapabilities"))
         .timeout(SCANNER_TIMEOUT)
         .send()
         .await?
-        .error_for_status()?
-        .text()
-        .await?;
+        .error_for_status()?;
+    let body = String::from_utf8_lossy(&body(response, MAX_DESCRIPTION).await?).into_owned();
     ensure!(
         xml_text(&body, "ScannerCapabilities").is_some(),
         "not eSCL capabilities"
@@ -316,7 +340,7 @@ pub async fn identity(client: &reqwest::Client, uri: &str) -> Result<Option<Prin
         .send()
         .await?
         .error_for_status()?;
-    let body = response.bytes().await?;
+    let body = body(response, MAX_DESCRIPTION).await?;
     let attributes = codec::parse(&body).context("not an IPP response")?;
     ensure!(attributes.ok(), "IPP status {:#06x}", attributes.status);
     let Some(device_id) = attributes
@@ -354,6 +378,64 @@ mod tests {
             Some("https://10.0.0.5:443/ipp/print")
         );
         assert_eq!(url_of("http://10.0.0.5/"), None);
+    }
+
+    #[test]
+    fn an_ipp_uri_without_a_port_is_on_631() {
+        for (uri, url) in [
+            ("ipp://10.0.0.5/ipp/print", "http://10.0.0.5:631/ipp/print"),
+            (
+                "ipps://printer.local/ipp/print",
+                "https://printer.local:631/ipp/print",
+            ),
+            ("ipp://10.0.0.5", "http://10.0.0.5:631"),
+            ("ipp://10.0.0.5:/x", "http://10.0.0.5:631/x"),
+            (
+                "ipp://[fe80::1]/ipp/print",
+                "http://[fe80::1]:631/ipp/print",
+            ),
+            ("ipp://[fe80::1]:8631/ipp", "http://[fe80::1]:8631/ipp"),
+            (
+                "ipp://10.0.0.5:80/ipp/print",
+                "http://10.0.0.5:80/ipp/print",
+            ),
+        ] {
+            assert_eq!(url_of(uri).as_deref(), Some(url), "{uri}");
+        }
+    }
+
+    /// The body of a response that sends `chunks` chunks of `size` bytes, read up to `max`.
+    async fn chunked_body(chunks: usize, size: usize, max: usize) -> Result<Vec<u8>> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let _ = socket.read(&mut request).await;
+            let mut answer = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+            for _ in 0..chunks {
+                answer.extend(format!("{size:x}\r\n").bytes());
+                answer.extend(std::iter::repeat_n(b'x', size));
+                answer.extend(b"\r\n");
+            }
+            answer.extend(b"0\r\n\r\n");
+            let _ = socket.write_all(&answer).await;
+        });
+        let response = client()
+            .unwrap()
+            .get(format!("http://{address}/"))
+            .send()
+            .await
+            .unwrap();
+        body(response, max).await
+    }
+
+    #[tokio::test]
+    async fn a_body_is_read_up_to_its_bound() {
+        assert_eq!(chunked_body(4, 1000, 4000).await.unwrap().len(), 4000);
+        let error = chunked_body(5, 1000, 4000).await.unwrap_err();
+        assert!(format!("{error:#}").contains("too large"), "{error:#}");
     }
 
     #[test]

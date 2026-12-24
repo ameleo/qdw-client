@@ -7,6 +7,10 @@
 /// The operation-attributes group.
 const OPERATION_ATTRIBUTES: u8 = 0x01;
 const END_OF_ATTRIBUTES: u8 = 0x03;
+/// Out-of-band values (unsupported, unknown, no-value…), which carry nothing: 0x10 to 0x1f.
+const OUT_OF_BAND: std::ops::RangeInclusive<u8> = 0x10..=0x1f;
+const TEXT_WITH_LANGUAGE: u8 = 0x35;
+const NAME_WITH_LANGUAGE: u8 = 0x36;
 const URI: u8 = 0x45;
 const KEYWORD: u8 = 0x44;
 const CHARSET: u8 = 0x47;
@@ -58,8 +62,9 @@ pub fn get_printer_attributes(uri: &str, request_id: u32, attributes: &[&str]) -
 pub struct Response {
     pub status: u16,
     /// Each value, with its attribute's name and its tag; a collection's members under the
-    /// collection's name.
-    attributes: Vec<(String, u8, Vec<u8>)>,
+    /// collection's name. A name is shared by its values: a value without one costs no copy of
+    /// it, however long.
+    attributes: Vec<(std::sync::Arc<str>, u8, Vec<u8>)>,
 }
 
 impl Response {
@@ -68,28 +73,45 @@ impl Response {
         self.status < 0x0100
     }
 
-    /// The first value of `name`, as text.
+    /// The first value of `name`, as text: `None` when it has none (an out-of-band value). A
+    /// text or name with its language (RFC 8010, section 3.9), as a printer gives them in
+    /// another language than the request's, is its text.
     pub fn text(&self, name: &str) -> Option<String> {
-        self.attributes
-            .iter()
-            .find(|(n, _, _)| n == name)
-            .map(|(_, _, value)| String::from_utf8_lossy(value).into_owned())
+        let (_, tag, value) = self.attributes.iter().find(|(n, _, _)| &**n == name)?;
+        if OUT_OF_BAND.contains(tag) {
+            return None;
+        }
+        let text = if matches!(*tag, TEXT_WITH_LANGUAGE | NAME_WITH_LANGUAGE) {
+            with_language(value)?
+        } else {
+            value
+        };
+        Some(String::from_utf8_lossy(text).into_owned())
     }
 
     /// Every `uri` value of `name`.
     pub fn uris(&self, name: &str) -> Vec<String> {
         self.attributes
             .iter()
-            .filter(|(n, tag, _)| n == name && *tag == URI)
+            .filter(|(n, tag, _)| &**n == name && *tag == URI)
             .map(|(_, _, value)| String::from_utf8_lossy(value).into_owned())
             .collect()
     }
 }
 
+/// The text of a textWithLanguage or nameWithLanguage value: its language's length and the
+/// language, then the text's length and the text.
+fn with_language(value: &[u8]) -> Option<&[u8]> {
+    let language = usize::from(u16::from_be_bytes(value.get(..2)?.try_into().ok()?));
+    let at = 2 + language;
+    let length = usize::from(u16::from_be_bytes(value.get(at..at + 2)?.try_into().ok()?));
+    value.get(at + 2..at + 2 + length)
+}
+
 /// Reads an encoded IPP response; `None` when it is not one.
 pub fn parse(body: &[u8]) -> Option<Response> {
     let status = u16::from_be_bytes(body.get(2..4)?.try_into().ok()?);
-    let mut attributes: Vec<(String, u8, Vec<u8>)> = Vec::new();
+    let mut attributes: Vec<(std::sync::Arc<str>, u8, Vec<u8>)> = Vec::new();
     let mut at = 8;
     loop {
         let tag = *body.get(at)?;
@@ -116,7 +138,7 @@ pub fn parse(body: &[u8]) -> Option<Response> {
                 None => continue,
             }
         } else {
-            String::from_utf8_lossy(name).into_owned()
+            String::from_utf8_lossy(name).into()
         };
         attributes.push((name, tag, value.to_vec()));
     }
@@ -199,6 +221,48 @@ mod tests {
             vec!["http://p/en.strings"]
         );
         assert!(response.uris("printer-name").is_empty());
+    }
+
+    #[test]
+    fn texts_with_their_language_and_missing_values_read_as_such() {
+        let mut body = vec![2, 0, 0, 0, 0, 0, 0, 7, 0x04];
+        let mut named = Vec::new();
+        named.extend(2u16.to_be_bytes());
+        named.extend(b"fr");
+        named.extend(7u16.to_be_bytes());
+        named.extend(b"Bureau ");
+        attribute(&mut body, NAME_WITH_LANGUAGE, "printer-name", &named);
+        // no-value
+        attribute(&mut body, 0x13, "printer-make-and-model", b"");
+        body.push(END_OF_ATTRIBUTES);
+        let response = parse(&body).unwrap();
+        assert_eq!(response.text("printer-name").as_deref(), Some("Bureau "));
+        assert_eq!(response.text("printer-make-and-model"), None);
+        // Cut short: no text.
+        let mut body = vec![2, 0, 0, 0, 0, 0, 0, 7, 0x04];
+        attribute(&mut body, TEXT_WITH_LANGUAGE, "printer-info", &named[..6]);
+        body.push(END_OF_ATTRIBUTES);
+        assert_eq!(parse(&body).unwrap().text("printer-info"), None);
+    }
+
+    #[test]
+    fn values_share_their_attribute_s_name() {
+        let long = "n".repeat(60_000);
+        let mut body = vec![2, 0, 0, 0, 0, 0, 0, 7, 0x04];
+        attribute(&mut body, KEYWORD, &long, b"a");
+        for _ in 0..1000 {
+            attribute(&mut body, KEYWORD, "", b"b");
+        }
+        body.push(END_OF_ATTRIBUTES);
+        let response = parse(&body).unwrap();
+        assert_eq!(response.attributes.len(), 1001);
+        let first = &response.attributes[0].0;
+        assert!(
+            response
+                .attributes
+                .iter()
+                .all(|(name, _, _)| std::sync::Arc::ptr_eq(name, first))
+        );
     }
 
     #[test]
