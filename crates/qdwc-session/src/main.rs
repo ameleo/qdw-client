@@ -71,6 +71,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_VISIBLE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
+    DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, DBT_DEVTYP_DEVICEINTERFACE,
+    DEV_BROADCAST_DEVICEINTERFACE_W, DEVICE_NOTIFY_WINDOW_HANDLE, RegisterDeviceNotificationW,
+    WM_DEVICECHANGE,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, HWND_NOTOPMOST, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE,
     SetForegroundWindow, WM_ACTIVATEAPP, WM_DISPLAYCHANGE, WM_MOUSEACTIVATE, WM_MOVE,
     WS_EX_NOACTIVATE,
@@ -567,7 +572,34 @@ fn create_window(url: &str) -> Result<HWND> {
             Some(instance.into()),
             None,
         )?;
+        watch_cameras(hwnd);
         Ok(hwnd)
+    }
+}
+
+/// KSCATEGORY_VIDEO_CAMERA: the device interface of the cameras Media Foundation lists.
+const VIDEO_CAMERAS: windows::core::GUID =
+    windows::core::GUID::from_u128(0xe5323777_f976_4f5b_9b55_b94699c46e44);
+
+/// Has the window told of cameras plugged in and out (WM_DEVICECHANGE), for the guest to have
+/// them as they come and go.
+fn watch_cameras(hwnd: HWND) {
+    let filter = DEV_BROADCAST_DEVICEINTERFACE_W {
+        dbcc_size: std::mem::size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32,
+        dbcc_devicetype: DBT_DEVTYP_DEVICEINTERFACE.0,
+        dbcc_classguid: VIDEO_CAMERAS,
+        ..Default::default()
+    };
+    // SAFETY: the filter lives through the call; the registration lasts as long as the window,
+    // which the process ends with.
+    if let Err(e) = unsafe {
+        RegisterDeviceNotificationW(
+            HANDLE(hwnd.0),
+            std::ptr::from_ref(&filter).cast(),
+            DEVICE_NOTIFY_WINDOW_HANDLE,
+        )
+    } {
+        warn!("cameras plugged in or out will not be seen: {e}");
     }
 }
 
@@ -2131,6 +2163,18 @@ extern "system" fn window_proc(
                 ask_layout(hwnd, control);
             }
             LRESULT(0)
+        }
+        // A camera plugged in or out (see `watch_cameras`): the guest's are made the same.
+        WM_DEVICECHANGE => {
+            if matches!(
+                wparam.0 as u32,
+                DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE
+            ) && settings::current().cameras
+            {
+                info!("a camera was plugged in or out");
+                qdwc_core::cameras::refresh();
+            }
+            LRESULT(1)
         }
         // Monitors added, removed or rearranged: full screen covers them as they are now.
         WM_DISPLAYCHANGE => {
