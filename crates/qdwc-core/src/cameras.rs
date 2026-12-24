@@ -29,8 +29,9 @@ use qdw_protocol::v1::{
 static REFRESH: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> =
     std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(0));
 
-/// The cameras the system lists changed (the user shares them, or no longer): the session
-/// announces those new to the guest and removes those gone, stopping them.
+/// The cameras the system lists changed (the user shares them, or no longer, or plugged one
+/// in or out): the system lists them again, the session announces those new to the guest and
+/// removes those gone, stopping them.
 pub fn refresh() {
     REFRESH.send_modify(|n| *n += 1);
 }
@@ -54,7 +55,11 @@ pub trait Capture: Send {}
 
 /// The cameras of the platform.
 pub trait CameraSystem: Send + Sync + 'static {
+    /// The cameras as last listed.
     fn cameras(&self) -> Vec<Camera>;
+    /// Lists the cameras again, plugged in or unplugged since: blocking, as opening a new one
+    /// is. A camera listed keeps its id.
+    fn rescan(&self) {}
     /// Starts camera `id` in `format`, its frames going to `frames`.
     fn start(&self, id: u32, format: &Format, frames: Frames) -> Result<Box<dyn Capture>, String>;
     /// Sets a control (`mode` 1 manual with `value`, 2 auto): the mode and value it took.
@@ -132,6 +137,7 @@ impl Shared {
     /// Announces the cameras the system lists that the guest does not have, and removes
     /// those it has that the system no longer lists. Blocking: listing opens each camera.
     fn sync(&self) {
+        self.system.rescan();
         let cameras = self.system.cameras();
         let mut announced = self.announced.lock().unwrap();
         let gone: Vec<u32> = announced

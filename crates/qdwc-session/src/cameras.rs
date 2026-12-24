@@ -8,7 +8,7 @@
 //! MS-RDPECAM numbers them). Started, a source reader converts what the camera sends (MJPEG,
 //! YUY2...) to NV12 at the asked size and rate, and each frame goes to the camera's track.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -76,9 +76,9 @@ impl Drop for Source {
 
 /// The client's cameras.
 pub struct LocalCameras {
-    cameras: Vec<Camera>,
-    /// The device each camera opens from, by id.
-    links: HashMap<u32, String>,
+    listed: Mutex<Listed>,
+    /// One rescan at a time: two would each add a camera plugged in.
+    rescanning: Mutex<()>,
     /// The sources of the cameras streaming.
     open: Arc<Mutex<HashMap<u32, Arc<Source>>>>,
     /// The cameras whose controls the guest changed: their exclusive MediaCapture, kept.
@@ -89,6 +89,24 @@ struct SendCapture(MediaCapture);
 // SAFETY: WinRT's MediaCapture is agile.
 unsafe impl Send for SendCapture {}
 
+/// The cameras listed, each with the id it keeps while plugged in.
+#[derive(Default)]
+struct Listed {
+    cameras: Vec<Camera>,
+    /// The device each camera opens from, by id.
+    links: HashMap<u32, String>,
+    /// The devices that are no camera to share (infrared ones), not opened again.
+    left_out: HashSet<String>,
+    /// The id of the next camera plugged in: an id is never given to another camera.
+    next: u32,
+}
+
+/// What a device is, once opened.
+enum Described {
+    Camera(Camera),
+    LeftOut,
+}
+
 impl LocalCameras {
     /// The cameras of this machine with what they can send; `None` without any.
     pub fn new() -> Option<Self> {
@@ -97,45 +115,106 @@ impl LocalCameras {
         if unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE) }.is_err() {
             return None;
         }
-        let mut cameras = Vec::new();
-        let mut links = HashMap::new();
-        for (name, link) in devices() {
-            let source = match open(&link) {
-                Ok(s) => s,
-                Err(e) => {
-                    warn!("camera {name:?} not opened: {e}");
-                    continue;
-                }
-            };
-            let formats = formats(&source.0);
-            if formats.is_empty() {
-                // An infrared camera (Windows Hello) and the like: nothing a call can show.
-                debug!("camera {name:?}: no colour format, left out");
-                continue;
-            }
-            let id = cameras.len() as u32 + 1;
-            info!(
-                "camera {name:?}: {} formats, the largest {}x{}",
-                formats.len(),
-                formats[0].width,
-                formats[0].height
-            );
-            drop(source);
-            cameras.push(Camera {
-                id,
-                name,
-                controls: controls(&link),
-                formats,
-            });
-            links.insert(id, link);
-        }
-        (!cameras.is_empty()).then(|| Self {
-            cameras,
-            links,
+        let local = Self {
+            listed: Mutex::new(Listed {
+                next: 1,
+                ..Listed::default()
+            }),
+            rescanning: Mutex::default(),
             open: Arc::default(),
             controlling: Mutex::default(),
-        })
+        };
+        local.rescan();
+        let any = !local.listed.lock().unwrap().cameras.is_empty();
+        any.then_some(local)
     }
+
+    /// Lists the cameras again: those plugged in since are opened and added, those unplugged
+    /// removed. The others keep their id, and are not opened again, whether streaming or not.
+    pub fn rescan(&self) {
+        let _one = self.rescanning.lock().unwrap();
+        let devices = devices();
+        let known: HashSet<String> = {
+            let listed = self.listed.lock().unwrap();
+            listed
+                .links
+                .values()
+                .chain(&listed.left_out)
+                .cloned()
+                .collect()
+        };
+        // Opened unlocked: listing cameras meanwhile takes those known.
+        let new: Vec<(String, Option<Described>)> = devices
+            .iter()
+            .filter(|(_, link)| !known.contains(link))
+            .map(|(name, link)| (link.clone(), describe(name, link)))
+            .collect();
+        let plugged: HashSet<&String> = devices.iter().map(|(_, link)| link).collect();
+        let mut listed = self.listed.lock().unwrap();
+        let gone: Vec<u32> = listed
+            .links
+            .iter()
+            .filter(|(_, link)| !plugged.contains(link))
+            .map(|(&id, _)| id)
+            .collect();
+        for id in gone {
+            listed.links.remove(&id);
+            listed.cameras.retain(|c| c.id != id);
+            self.controlling.lock().unwrap().remove(&id);
+            info!("camera {id} unplugged");
+        }
+        listed.left_out.retain(|link| plugged.contains(link));
+        for (link, described) in new {
+            match described {
+                Some(Described::Camera(mut camera)) => {
+                    camera.id = listed.next;
+                    listed.next += 1;
+                    listed.links.insert(camera.id, link);
+                    listed.cameras.push(camera);
+                }
+                Some(Described::LeftOut) => {
+                    listed.left_out.insert(link);
+                }
+                // Not opened (busy, say): tried again at the next rescan.
+                None => {}
+            }
+        }
+    }
+
+    /// The device camera `id` opens from.
+    fn link(&self, id: u32) -> Option<String> {
+        self.listed.lock().unwrap().links.get(&id).cloned()
+    }
+}
+
+/// The camera at `link`, its formats and controls read; `None` when not opened.
+fn describe(name: &str, link: &str) -> Option<Described> {
+    let source = match open(link) {
+        Ok(s) => s,
+        Err(e) => {
+            warn!("camera {name:?} not opened: {e}");
+            return None;
+        }
+    };
+    let formats = formats(&source.0);
+    drop(source);
+    if formats.is_empty() {
+        // An infrared camera (Windows Hello) and the like: nothing a call can show.
+        debug!("camera {name:?}: no colour format, left out");
+        return Some(Described::LeftOut);
+    }
+    info!(
+        "camera {name:?}: {} formats, the largest {}x{}",
+        formats.len(),
+        formats[0].width,
+        formats[0].height
+    );
+    Some(Described::Camera(Camera {
+        id: 0,
+        name: name.to_owned(),
+        controls: controls(link),
+        formats,
+    }))
 }
 
 /// The video capture devices: name and symbolic link.
@@ -401,6 +480,16 @@ impl CameraSystem for SharedCameras {
         self.local().map(|l| l.cameras()).unwrap_or_default()
     }
 
+    fn rescan(&self) {
+        // Made just now when there was none.
+        let existed = crate::settings::current().cameras && self.0.lock().unwrap().is_some();
+        if let Some(local) = self.local()
+            && existed
+        {
+            local.rescan();
+        }
+    }
+
     fn start(&self, id: u32, format: &Format, frames: Frames) -> Result<Box<dyn Capture>, String> {
         self.local()
             .ok_or("cameras turned off in the settings")?
@@ -421,13 +510,17 @@ impl CameraSystem for SharedCameras {
 
 impl CameraSystem for LocalCameras {
     fn cameras(&self) -> Vec<Camera> {
-        self.cameras.clone()
+        self.listed.lock().unwrap().cameras.clone()
+    }
+
+    fn rescan(&self) {
+        LocalCameras::rescan(self);
     }
 
     fn start(&self, id: u32, format: &Format, frames: Frames) -> Result<Box<dyn Capture>, String> {
         com();
-        let link = self.links.get(&id).ok_or("no such camera")?;
-        let (source, reader) = streaming(link, format)?;
+        let link = self.link(id).ok_or("no such camera")?;
+        let (source, reader) = streaming(&link, format)?;
         let source = Arc::new(source);
         let stop = Arc::new(AtomicBool::new(false));
         self.open.lock().unwrap().insert(id, source.clone());
@@ -457,11 +550,11 @@ impl CameraSystem for LocalCameras {
         mode: u32,
         value: i32,
     ) -> Option<(u32, i32)> {
-        let link = self.links.get(&id)?;
+        let link = self.link(id)?;
         let mut controlling = self.controlling.lock().unwrap();
         let capture = match controlling.entry(id) {
             std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
-            std::collections::hash_map::Entry::Vacant(e) => match media_capture(link, true) {
+            std::collections::hash_map::Entry::Vacant(e) => match media_capture(&link, true) {
                 Ok(c) => e.insert(SendCapture(c)),
                 Err(err) => {
                     warn!("camera {id}: controls not taken: {err}");
@@ -682,7 +775,7 @@ mod probe {
             .expect("no brightness");
         eprintln!("brightness {brightness:?}");
         // Streaming meanwhile, as when the guest uses the camera, right after the listing.
-        let _streaming = streaming(&cameras.links[&camera.id], &camera.formats[4]).unwrap();
+        let _streaming = streaming(&cameras.link(camera.id).unwrap(), &camera.formats[4]).unwrap();
         let wanted = (brightness.value + brightness.step * 10).min(brightness.max);
         let set = cameras.set_control(camera.id, 2, 2, MANUAL, wanted);
         eprintln!("set {wanted}: now {set:?}");
@@ -729,7 +822,8 @@ mod probe {
         let _ = env_logger::builder().is_test(true).try_init();
         let cameras = LocalCameras::new().expect("no camera");
         let camera = cameras.cameras().remove(0);
-        let (_source, reader) = streaming(&cameras.links[&camera.id], &camera.formats[4]).unwrap();
+        let (_source, reader) =
+            streaming(&cameras.link(camera.id).unwrap(), &camera.formats[4]).unwrap();
         let settle = |r: &IMFSourceReader| {
             for _ in 0..20 {
                 grab(r);
