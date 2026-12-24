@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use log::{debug, warn};
@@ -56,11 +56,19 @@ static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 static GUEST_MIMES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The guest's image of the current copy, fetched once for both formats that offer it.
 static GUEST_PNG: Mutex<Option<Vec<u8>>> = Mutex::new(None);
-/// The files of the client's copy, as the last file list sent described them, in its order.
-static FILES: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+type FileList = Arc<Vec<PathBuf>>;
+/// The files of the client's copy, as the last file list sent described them, in its order;
+/// shared by the locks that froze it.
+static FILES: LazyLock<Mutex<FileList>> = LazyLock::new(Mutex::default);
 /// Files frozen by the guest for a paste in progress, by lock id. A lock taken before the list
 /// was read (the guest locks first, then asks for the list) is `None` until the list is read.
-static LOCKED: Mutex<Option<HashMap<u32, Option<Vec<PathBuf>>>>> = Mutex::new(None);
+static LOCKED: Mutex<Option<HashMap<u32, Option<FileList>>>> = Mutex::new(None);
+/// The most locks the guest holds at once: a paste takes one, and one more lock drops the
+/// oldest.
+const MAX_LOCKS: usize = 16;
+/// The largest image the guest's PNG is converted from, in pixels (8192 x 8192): its bitmap is
+/// a buffer of 4 bytes a pixel, which a PNG of a few bytes may claim at any size.
+const MAX_PIXELS: u64 = 8192 * 8192;
 /// More entries than this in a copied folder tree and the copy is not offered: walking it
 /// would stall the paste.
 const MAX_FILES: usize = 100_000;
@@ -213,10 +221,11 @@ fn read_files() -> Option<Vec<u8>> {
 
 /// The files of the current copy, as just listed: locks waiting for the list get it.
 fn set_files(paths: Vec<PathBuf>) {
+    let paths = Arc::new(paths);
     let mut locked = LOCKED.lock().unwrap();
     for waiting in locked.iter_mut().flat_map(|l| l.values_mut()) {
         if waiting.is_none() {
-            *waiting = Some(paths.clone());
+            *waiting = Some(Arc::clone(&paths));
         }
     }
     *FILES.lock().unwrap() = paths;
@@ -259,8 +268,16 @@ fn walk(path: &Path, relative: String, entries: &mut Vec<File>, paths: &mut Vec<
 pub fn lock(id: u32) {
     let mut locked = LOCKED.lock().unwrap();
     let files = FILES.lock().unwrap();
-    let frozen = (!files.is_empty()).then(|| files.clone());
-    locked.get_or_insert_with(HashMap::new).insert(id, frozen);
+    let frozen = (!files.is_empty()).then(|| Arc::clone(&files));
+    let locked = locked.get_or_insert_with(HashMap::new);
+    if !locked.contains_key(&id)
+        && locked.len() >= MAX_LOCKS
+        && let Some(&oldest) = locked.keys().min()
+    {
+        warn!("guest holds {MAX_LOCKS} locks on our files: lock {oldest} dropped");
+        locked.remove(&oldest);
+    }
+    locked.insert(id, frozen);
 }
 
 pub fn unlock(id: u32) {
@@ -668,6 +685,11 @@ fn png_to_dib(png_data: &[u8]) -> Option<Vec<u8>> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png_data));
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
+    let (width, height) = (reader.info().width, reader.info().height);
+    if u64::from(width) * u64::from(height) > MAX_PIXELS {
+        warn!("guest image of {width}x{height} not converted: too large");
+        return None;
+    }
     let mut buffer = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buffer).ok()?;
     let (w, h) = (info.width as usize, info.height as usize);
@@ -793,7 +815,7 @@ mod tests {
         assert_eq!(whole.data, b"0123456789");
         // A paste keeps reading its locked list after the clipboard moved on.
         lock(42);
-        FILES.lock().unwrap().clear();
+        *FILES.lock().unwrap() = Arc::default();
         let tail = read_file(
             1,
             FileAsk::Piece {
@@ -808,6 +830,45 @@ mod tests {
         unlock(42);
         assert!(read_file(1, FileAsk::Size, Some(42)).is_none());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The CRC of a PNG chunk (ISO 3309, as PNG uses it).
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    crc >> 1 ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn a_png_too_large_is_not_converted() {
+        let mut png_data = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png_data, 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(&[1, 2, 3, 4])
+                .unwrap();
+        }
+        assert!(png_to_dib(&png_data).is_some());
+        // The same few bytes, claiming 100000 x 100000 pixels: 40 GB of bitmap.
+        assert_eq!(&png_data[12..16], b"IHDR");
+        png_data[16..20].copy_from_slice(&100_000u32.to_be_bytes());
+        png_data[20..24].copy_from_slice(&100_000u32.to_be_bytes());
+        let crc = crc32(&png_data[12..29]);
+        png_data[29..33].copy_from_slice(&crc.to_be_bytes());
+        assert_eq!(png_to_dib(&png_data), None);
     }
 
     #[test]
