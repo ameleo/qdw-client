@@ -348,7 +348,11 @@ impl Found {
             info!("eSCL scanner at {} is gone", scanner.url);
             return true;
         }
-        let Some(Service { key: Some(key), .. }) = self.services.remove(fullname) else {
+        let Some(Service {
+            uri,
+            key: Some(key),
+        }) = self.services.remove(fullname)
+        else {
             return false;
         };
         let Some(known) = self.printers.get_mut(&key) else {
@@ -359,6 +363,21 @@ impl Found {
             info!("IPP printer {:?} is gone", known.printer.name);
             self.printers.remove(&key);
             return true;
+        }
+        // The way in that went (its encrypted one, say): another of its services, the
+        // encrypted one first.
+        if known.printer.uri == uri {
+            let mut left: Vec<&str> = known
+                .services
+                .iter()
+                .filter_map(|s| self.services.get(s).map(|s| s.uri.as_str()))
+                .collect();
+            left.sort_by_key(|uri| !secure(uri));
+            if let Some(&other) = left.first() {
+                info!("IPP printer {:?} now at {other}", known.printer.name);
+                known.printer.uri = other.to_owned();
+                return true;
+            }
         }
         false
     }
