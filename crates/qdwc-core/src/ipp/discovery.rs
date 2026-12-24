@@ -25,6 +25,12 @@ const IPPS: &str = "_ipps._tcp.local.";
 const USCAN: &str = "_uscan._tcp.local.";
 const USCANS: &str = "_uscans._tcp.local.";
 
+/// Printers asked who they are at once: a network announcing many is not asked all at once.
+const IDENTIFYING: usize = 8;
+/// DNS-SD services kept track of, printers' and scanners' together: far more than an office
+/// has, few enough that a network announcing without end takes no more.
+const MAX_SERVICES: usize = 512;
+
 /// The printers found, while it lives.
 pub struct Discovery {
     found: Arc<Mutex<Found>>,
@@ -117,8 +123,12 @@ impl Discovery {
                         return;
                     }
                 };
+                let asking = Asking {
+                    client,
+                    turns: Arc::new(tokio::sync::Semaphore::new(IDENTIFYING)),
+                };
                 runtime.block_on(futures::future::join_all(browsers.into_iter().map(
-                    |events| browse(events, shared.clone(), client.clone(), changed.clone()),
+                    |events| browse(events, shared.clone(), asking.clone(), changed.clone()),
                 )));
             })?;
         Ok(Self { found, daemon })
@@ -154,10 +164,18 @@ impl Drop for Discovery {
     }
 }
 
+/// How printers are asked who they are: the client, and the turns to do it (see
+/// [`IDENTIFYING`]).
+#[derive(Clone)]
+struct Asking {
+    client: http::Client,
+    turns: Arc<tokio::sync::Semaphore>,
+}
+
 async fn browse(
     events: mdns_sd::Receiver<ServiceEvent>,
     found: Arc<Mutex<Found>>,
-    client: reqwest::Client,
+    asking: Asking,
     changed: Arc<dyn Fn() + Send + Sync>,
 ) {
     while let Ok(event) = events.recv_async().await {
@@ -169,6 +187,10 @@ async fn browse(
                 };
                 let changed_now = {
                     let mut found = found.lock().unwrap();
+                    if !found.scanners.contains_key(&service.fullname) && found.full() {
+                        debug!("scanner {} not kept: too many services", service.fullname);
+                        continue;
+                    }
                     let previous = found
                         .scanners
                         .insert(service.fullname.clone(), scanner.clone());
@@ -188,6 +210,10 @@ async fn browse(
                 let moved = {
                     let mut found = found.lock().unwrap();
                     if found.services.get(&fullname).is_some_and(|s| s.uri == uri) {
+                        continue;
+                    }
+                    if !found.services.contains_key(&fullname) && found.full() {
+                        debug!("IPP service {fullname} not kept: too many services");
                         continue;
                     }
                     let moved = found.forget(&fullname);
@@ -214,7 +240,7 @@ async fn browse(
                     uri,
                     uuid,
                     mdns_sd::instance_name_unescaped(&service.fullname),
-                    client.clone(),
+                    asking.clone(),
                     found.clone(),
                     changed.clone(),
                 ));
@@ -290,11 +316,24 @@ async fn identify(
     uri: String,
     uuid: Option<String>,
     instance: String,
-    client: reqwest::Client,
+    asking: Asking,
     found: Arc<Mutex<Found>>,
     changed: Arc<dyn Fn() + Send + Sync>,
 ) {
-    let identity = http::identity(&client, &uri).await;
+    let Ok(_turn) = asking.turns.acquire().await else {
+        return;
+    };
+    // The service may have gone, or moved, while waiting its turn.
+    if !found
+        .lock()
+        .unwrap()
+        .services
+        .get(&fullname)
+        .is_some_and(|s| s.uri == uri)
+    {
+        return;
+    }
+    let identity = http::identity(&asking.client, &uri).await;
     let mut found = found.lock().unwrap();
     // The service may have gone, or moved, meanwhile.
     if !found.services.get(&fullname).is_some_and(|s| s.uri == uri) {
@@ -342,6 +381,11 @@ async fn identify(
 }
 
 impl Found {
+    /// Whether no more services are kept track of.
+    fn full(&self) -> bool {
+        self.services.len() + self.scanners.len() >= MAX_SERVICES
+    }
+
     /// The service `fullname` is gone: whether a printer or a scanner went with it.
     fn forget(&mut self, fullname: &str) -> bool {
         if let Some(scanner) = self.scanners.remove(fullname) {

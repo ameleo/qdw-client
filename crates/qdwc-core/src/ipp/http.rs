@@ -20,10 +20,43 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Redirections followed, all on the printer's host.
 const MAX_REDIRECTS: usize = 5;
 
-/// The HTTP client for printers: HTTP/1.1 only, as printers speak it, any certificate taken
-/// (see [`crate::tls::printer_config`]), never through a proxy, redirected only on the same
-/// host (any other redirection is the response).
-pub fn client() -> Result<reqwest::Client> {
+/// The HTTP clients for printers and scanners: HTTP/1.1 only, as printers speak it, any
+/// certificate taken (see [`crate::tls::printer_config`]), never through a proxy.
+///
+/// A GET or HEAD is redirected only on the same host (any other redirection is the response).
+/// Any other request never is: HTTP turns a POST redirected by 301, 302 or 303 into a GET
+/// without its body, and a streamed body cannot be sent again for a 307 or 308.
+#[derive(Clone)]
+pub struct Client {
+    read: reqwest::Client,
+    write: reqwest::Client,
+}
+
+impl Client {
+    /// A GET of `url`.
+    pub fn get(&self, url: impl reqwest::IntoUrl) -> reqwest::RequestBuilder {
+        self.read.get(url)
+    }
+
+    /// A `method` request of `url`, redirected only if it is a GET or a HEAD.
+    pub fn request(&self, method: reqwest::Method, url: reqwest::Url) -> reqwest::RequestBuilder {
+        let client = if matches!(method, reqwest::Method::GET | reqwest::Method::HEAD) {
+            &self.read
+        } else {
+            &self.write
+        };
+        client.request(method, url)
+    }
+}
+
+pub fn client() -> Result<Client> {
+    let builder = || -> Result<reqwest::ClientBuilder> {
+        Ok(reqwest::Client::builder()
+            .use_preconfigured_tls(crate::tls::printer_config()?)
+            .http1_only()
+            .no_proxy()
+            .connect_timeout(CONNECT_TIMEOUT))
+    };
     let redirect = reqwest::redirect::Policy::custom(|attempt| {
         let host = attempt.url().host_str().map(str::to_owned);
         let same = attempt
@@ -36,13 +69,12 @@ pub fn client() -> Result<reqwest::Client> {
             attempt.stop()
         }
     });
-    Ok(reqwest::Client::builder()
-        .use_preconfigured_tls(crate::tls::printer_config()?)
-        .http1_only()
-        .no_proxy()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .redirect(redirect)
-        .build()?)
+    Ok(Client {
+        read: builder()?.redirect(redirect).build()?,
+        write: builder()?
+            .redirect(reqwest::redirect::Policy::none())
+            .build()?,
+    })
 }
 
 /// `url` if it is a file of the printer at `uri`: `http` or `https`, on its host. Anything
@@ -69,7 +101,7 @@ pub fn file_url(uri: &str, url: &str) -> Result<reqwest::Url> {
 
 /// A file of a printer: its HTTP status, Content-Type and body, at most `max` bytes.
 pub async fn fetch(
-    client: &reqwest::Client,
+    client: &Client,
     url: reqwest::Url,
     max: usize,
 ) -> Result<(u16, String, Vec<u8>)> {
@@ -131,14 +163,11 @@ pub async fn body(mut response: reqwest::Response, max: usize) -> Result<Vec<u8>
     Ok(body)
 }
 
-/// POSTs `body` to the printer `uri`.
-pub fn post(
-    client: &reqwest::Client,
-    uri: &str,
-    body: reqwest::Body,
-) -> Result<reqwest::RequestBuilder> {
+/// POSTs `body` to the printer `uri`, never redirected.
+pub fn post(client: &Client, uri: &str, body: reqwest::Body) -> Result<reqwest::RequestBuilder> {
     let url = url_of(uri).with_context(|| format!("not an IPP URI: {uri}"))?;
     Ok(client
+        .write
         .post(url)
         .header(CONTENT_TYPE, "application/ipp")
         .body(body))
@@ -178,7 +207,7 @@ pub fn candidates(address: &str) -> Result<Vec<String>> {
 
 /// The printer at the address the user typed (see [`candidates`]): the first of its URIs that
 /// tells who it is, all asked at once.
-pub async fn find(client: &reqwest::Client, address: &str) -> Result<Printer> {
+pub async fn find(client: &Client, address: &str) -> Result<Printer> {
     let uris = candidates(address)?;
     let answers = futures::future::join_all(uris.iter().map(|uri| identity(client, uri))).await;
     let mut errors = Vec::new();
@@ -260,7 +289,7 @@ pub fn scanner_scheme(printer: &Printer) -> &'static str {
 /// The eSCL root of the printer's scanner, asked on the printer's host (`/eSCL`, encrypted as
 /// the printer is first), for a printer out of DNS-SD's reach: the scanner must give the
 /// printer's UUID, when both have one.
-pub async fn scanner_on_host(client: &reqwest::Client, printer: &Printer) -> Option<String> {
+pub async fn scanner_on_host(client: &Client, printer: &Printer) -> Option<String> {
     let host = url_of(&printer.uri)
         .and_then(|url| reqwest::Url::parse(&url).ok())
         .and_then(|url| url.host_str().map(str::to_owned))?;
@@ -287,7 +316,7 @@ pub async fn scanner_on_host(client: &reqwest::Client, printer: &Printer) -> Opt
 }
 
 /// The UUID an eSCL scanner gives in its capabilities, if any.
-async fn scanner_uuid(client: &reqwest::Client, root: &str) -> Result<Option<String>> {
+async fn scanner_uuid(client: &Client, root: &str) -> Result<Option<String>> {
     let response = client
         .get(format!("{root}/ScannerCapabilities"))
         .timeout(SCANNER_TIMEOUT)
@@ -331,15 +360,59 @@ fn xml_text<'a>(xml: &'a str, local: &str) -> Option<&'a str> {
     None
 }
 
+/// The `ipps://` URI a printer at the `ipp://` `uri` sends to, answering `status` (and
+/// `location`): 426 Upgrade Required, or a redirection to HTTPS on its own host. Its requests
+/// are not followed there (see [`Client`]): the printer is asked again, as an `ipps://` one.
+fn upgraded(uri: &str, status: u16, location: Option<&str>) -> Option<String> {
+    let rest = uri.strip_prefix("ipp://")?;
+    if status == 426 {
+        return Some(format!("ipps://{rest}"));
+    }
+    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return None;
+    }
+    let from = reqwest::Url::parse(&url_of(uri)?).ok()?;
+    let to = from.join(location?).ok()?;
+    let same = to.scheme() == "https"
+        && to.host() == from.host()
+        && to.username().is_empty()
+        && to.password().is_none();
+    let port = to.port_or_known_default()?;
+    same.then(|| {
+        format!(
+            "ipps://{}:{port}{}",
+            to.host_str().unwrap_or_default(),
+            to.path()
+        )
+    })
+}
+
 /// Who the printer at `uri` is; `None` when it has no `printer-device-id`, which the guest's
-/// IPP class driver needs.
-pub async fn identity(client: &reqwest::Client, uri: &str) -> Result<Option<Printer>> {
-    let request = codec::get_printer_attributes(uri, 1, &codec::IDENTITY);
-    let response = post(client, uri, request.into())?
-        .timeout(IDENTITY_TIMEOUT)
-        .send()
-        .await?
-        .error_for_status()?;
+/// IPP class driver needs. A printer that wants TLS is asked again as an `ipps://` one, whose
+/// URI it then has.
+pub async fn identity(client: &Client, uri: &str) -> Result<Option<Printer>> {
+    let mut uri = uri.to_owned();
+    let mut asked_again = false;
+    let response = loop {
+        let request = codec::get_printer_attributes(&uri, 1, &codec::IDENTITY);
+        let response = post(client, &uri, request.into())?
+            .timeout(IDENTITY_TIMEOUT)
+            .send()
+            .await?;
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok());
+        match upgraded(&uri, response.status().as_u16(), location) {
+            Some(secure) if !asked_again => {
+                log::info!("IPP printer {uri} wants TLS: asked again at {secure}");
+                uri = secure;
+                asked_again = true;
+            }
+            _ => break response.error_for_status()?,
+        }
+    };
+    let uri = uri.as_str();
     let body = body(response, MAX_DESCRIPTION).await?;
     let attributes = codec::parse(&body).context("not an IPP response")?;
     ensure!(attributes.ok(), "IPP status {:#06x}", attributes.status);
@@ -366,6 +439,38 @@ pub async fn identity(client: &reqwest::Client, uri: &str) -> Result<Option<Prin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_printer_that_wants_tls_is_asked_again_with_ipps() {
+        let uri = "ipp://10.0.0.5:631/ipp/print";
+        assert_eq!(
+            upgraded(uri, 426, None).as_deref(),
+            Some("ipps://10.0.0.5:631/ipp/print")
+        );
+        assert_eq!(
+            upgraded(uri, 301, Some("https://10.0.0.5/ipp/print")).as_deref(),
+            Some("ipps://10.0.0.5:443/ipp/print")
+        );
+        assert_eq!(
+            upgraded(uri, 307, Some("https://10.0.0.5:8443/ipp")).as_deref(),
+            Some("ipps://10.0.0.5:8443/ipp")
+        );
+        for (status, location) in [
+            (200, None),
+            (301, None),
+            (301, Some("http://10.0.0.5/ipp/print")),
+            (301, Some("https://10.0.0.6/ipp/print")),
+            (302, Some("https://user@10.0.0.5/ipp/print")),
+        ] {
+            assert_eq!(
+                upgraded(uri, status, location),
+                None,
+                "{status} {location:?}"
+            );
+        }
+        // Already encrypted: nothing more to ask.
+        assert_eq!(upgraded("ipps://10.0.0.5/ipp/print", 426, None), None);
+    }
 
     #[test]
     fn ipp_uris_give_http_urls() {

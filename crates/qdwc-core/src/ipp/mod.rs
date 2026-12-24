@@ -252,7 +252,7 @@ struct Relay {
     files: HashMap<u32, BTreeSet<String>>,
     exchanges: HashMap<u32, Exchange>,
     reassembler: Reassembler<IppMessage>,
-    client: anyhow::Result<reqwest::Client>,
+    client: anyhow::Result<http::Client>,
 }
 
 impl Relay {
@@ -574,11 +574,7 @@ impl Relay {
 
     /// The URI of printer `printer_id` and the client to reach it; `None` when there is none,
     /// once the server was told why.
-    async fn printer(
-        &mut self,
-        exchange: u32,
-        printer_id: u32,
-    ) -> Option<(String, reqwest::Client)> {
+    async fn printer(&mut self, exchange: u32, printer_id: u32) -> Option<(String, http::Client)> {
         let found = match (self.printers.get(&printer_id), &self.client) {
             (None, _) => Err(format!("no printer {printer_id}")),
             (Some(_), Err(e)) => Err(format!("{e:#}")),
@@ -661,7 +657,7 @@ fn acknowledged(
 /// acknowledged (`credit`), then its end. No time limit: a scanner answers a page's request
 /// once the page is scanned.
 async fn scan(
-    client: &reqwest::Client,
+    client: &http::Client,
     request: ScanRequest,
     pieces: Option<mpsc::UnboundedReceiver<Bytes>>,
     events: &IppEvents,
@@ -721,7 +717,7 @@ async fn scan(
 /// chunked, each told to `events` once taken by the connection. Returns once the printer
 /// answered, its document sent or not.
 async fn relay(
-    client: &reqwest::Client,
+    client: &http::Client,
     uri: &str,
     exchange: u32,
     operation: Vec<u8>,
@@ -1067,6 +1063,37 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn a_printer_s_redirection_is_its_answer() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let uri = format!("ipp://{}/ipp/print", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            // A POST is redirected, and what follows it, a GET, answered.
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = [0; 4096];
+                let _ = socket.read(&mut request).await;
+                if !request.starts_with(b"POST") {
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                    continue;
+                }
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 301 Moved Permanently\r\nLocation: /elsewhere\r\n\
+                          Content-Length: 0\r\n\r\n",
+                    )
+                    .await;
+            }
+        });
+        let client = http::client().unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let response = relay(&client, &uri, 2, b"op".to_vec(), None, &IppEvents(tx))
+            .await
+            .unwrap();
+        assert_eq!(response.http_status, 301);
     }
 
     /// The printers of this machine's network.
