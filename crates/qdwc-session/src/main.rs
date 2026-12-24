@@ -76,9 +76,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetWindowPlacement, HWND_TOP, SC_MAXIMIZE, SWP_FRAMECHANGED, SWP_NOOWNERZORDER,
-    SetTimer, SetWindowLongPtrW, SetWindowPlacement, WINDOWPLACEMENT, WM_KEYDOWN, WM_SYSCOMMAND,
-    WM_SYSKEYDOWN, WM_TIMER, WS_POPUP,
+    GWL_STYLE, GetWindowPlacement, HWND_TOP, KillTimer, SC_MAXIMIZE, SWP_FRAMECHANGED,
+    SWP_NOOWNERZORDER, SetTimer, SetWindowLongPtrW, SetWindowPlacement, USER_TIMER_MINIMUM,
+    WINDOWPLACEMENT, WM_KEYDOWN, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_TIMER, WS_POPUP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, HTCLIENT, WM_CHAR, WM_DEADCHAR, WM_INPUT, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
@@ -270,6 +270,10 @@ const IDM_PRINTERS: usize = 0x0140;
 const IDM_SETTINGS: usize = 0x0130;
 /// Timer that drives the connection bar in full screen.
 const BAR_TIMER: usize = 1;
+/// Retries a frame that waited for the screen while a modal loop (a move or resize, a menu, a
+/// dialog) runs instead of ours, which waits for the screen (see `run_messages`): timers go on
+/// in every loop.
+const LATE_TIMER: usize = 3;
 
 fn main() -> std::process::ExitCode {
     // Started from a terminal, a release writes its log there; a debug build has its own console.
@@ -1283,8 +1287,6 @@ async fn show(mut stream: NativeVideoStream, screen: usize) {
     let mut unsupported_logged = false;
     let mut first = true;
     let mut hardware: Option<(EncodedVideoCodec, decoder::Decoder)> = None;
-    // Set by the decoder when it failed: deltas are useless until the next keyframe.
-    let failed = Arc::new(AtomicBool::new(false));
     // Set when the stream cannot be decoded in hardware: libwebrtc decodes it in software.
     let unsupported = Arc::new(AtomicBool::new(false));
     let mut software = false;
@@ -1343,17 +1345,15 @@ async fn show(mut stream: NativeVideoStream, screen: usize) {
             // A decoder that falls behind would make the picture later and later: what it
             // has waiting is dropped, and the stream starts again from a keyframe.
             if !unit.keyframe
-                && !failed.load(Ordering::Relaxed)
-                && let Some((_, decoder)) = hardware.as_ref().filter(|(_, d)| d.behind())
+                && let Some((_, decoder)) =
+                    hardware.as_ref().filter(|(_, d)| !d.failed() && d.behind())
             {
                 warn!("screen {screen}: the decoder falls behind, waiting for a keyframe");
                 decoder.skip_to_keyframe();
-                failed.store(true, Ordering::Relaxed);
             }
             if unit.keyframe {
-                failed.store(false, Ordering::Relaxed);
                 keyframe_asked = false;
-            } else if failed.load(Ordering::Relaxed) {
+            } else if hardware.as_ref().is_some_and(|(_, d)| d.failed()) {
                 if !keyframe_asked {
                     // The next delta is refused, which makes libwebrtc ask for a keyframe.
                     native.request_keyframe();
@@ -1374,8 +1374,9 @@ async fn show(mut stream: NativeVideoStream, screen: usize) {
                         continue;
                     }
                 };
-                let failed = failed.clone();
                 let unsupported = unsupported.clone();
+                // libwebrtc has no HEVC decoder to fall back on.
+                let fallback = unit.codec != EncodedVideoCodec::H265;
                 let decoder = decoder::Decoder::start(
                     unit.codec,
                     screen,
@@ -1383,9 +1384,8 @@ async fn show(mut stream: NativeVideoStream, screen: usize) {
                     move |decoded| {
                         screens::deliver(screen, renderer::Frame::Decoded(decoded), WM_APP_PICTURE);
                     },
-                    move |at_all| {
-                        failed.store(true, Ordering::Relaxed);
-                        if at_all {
+                    move || {
+                        if fallback {
                             unsupported.store(true, Ordering::Relaxed);
                         }
                     },
@@ -1523,6 +1523,8 @@ fn leave_fullscreen(hwnd: HWND) {
         return;
     };
     COVERED.lock().unwrap().clear();
+    // A button held on a screen window that goes would never be released in the guest.
+    input::release_buttons();
     for (screen, other) in screens::others() {
         screens::attach(screen, 0);
         // SAFETY: destroying a window of ours, on its thread.
@@ -1842,6 +1844,8 @@ fn render(hwnd: HWND, screen: usize, picture: Option<&renderer::Frame>) {
                 r.draw((cw, ch), at)
             } else {
                 r.late = true;
+                // SAFETY: a timer on our own window, on its thread.
+                unsafe { SetTimer(Some(hwnd), LATE_TIMER, USER_TIMER_MINIMUM, None) };
                 Ok(())
             }
         });
@@ -1864,6 +1868,22 @@ fn blank() {
     for (screen, hwnd) in windows {
         screens::take_picture(screen);
         render(hwnd, screen, None);
+    }
+}
+
+/// Draws the frame of `hwnd` that waited for the screen, if the screen takes it now; once none
+/// waits, its timer stops.
+fn draw_late(hwnd: HWND) {
+    let late = RENDERERS
+        .with_borrow(|renderers| renderers.get(&(hwnd.0 as isize)).is_some_and(|r| r.late));
+    if late && let Some(screen) = screens::screen_of(hwnd) {
+        render(hwnd, screen, None);
+    }
+    let late = RENDERERS
+        .with_borrow(|renderers| renderers.get(&(hwnd.0 as isize)).is_some_and(|r| r.late));
+    if !late {
+        // SAFETY: our own window's timer.
+        let _ = unsafe { KillTimer(Some(hwnd), LATE_TIMER) };
     }
 }
 
@@ -1909,6 +1929,10 @@ extern "system" fn screen_proc(
                 }
                 let _ = EndPaint(hwnd, &ps);
             }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == LATE_TIMER => {
+            draw_late(hwnd);
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
@@ -2056,6 +2080,10 @@ extern "system" fn window_proc(
             LRESULT(0)
         }
         // Direct3D draws the whole client area: erasing first would only flicker.
+        WM_TIMER if wparam.0 == LATE_TIMER => {
+            draw_late(hwnd);
+            LRESULT(0)
+        }
         WM_ERASEBKGND => LRESULT(1),
         WM_SIZE => {
             // Minimised, nobody sees the video: the server stops sending it, the sound goes on.

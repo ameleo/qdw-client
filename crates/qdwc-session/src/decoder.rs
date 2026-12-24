@@ -12,7 +12,7 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -281,6 +281,17 @@ pub fn take_decode_times() -> Vec<Option<(Duration, Duration)>> {
         .collect()
 }
 
+/// No system decoder decodes the codec on a Direct3D 11 device: the stream is for libwebrtc's
+/// software decoder, if it has one.
+#[derive(Debug)]
+struct NoDecoder;
+
+impl std::fmt::Display for NoDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no hardware decoder")
+    }
+}
+
 /// One stream's decoder, on its own thread.
 pub struct Decoder {
     units: mpsc::Sender<(Vec<u8>, bool)>,
@@ -288,6 +299,12 @@ pub struct Decoder {
     pending: Arc<AtomicUsize>,
     /// Set when the decoder fell behind: its thread drops the units until the next keyframe.
     skipping: Arc<AtomicBool>,
+    /// The keyframes sent.
+    keyframes: Arc<AtomicU64>,
+    /// The keyframe after which the stream failed, counted as `keyframes` (0: none): it stays
+    /// failed until a later one is sent. A failure the thread meets in units older than the last
+    /// keyframe sent is thus none any more.
+    failed_at: Arc<AtomicU64>,
     device: SendDevice,
 }
 
@@ -296,16 +313,15 @@ pub struct Decoder {
 pub const MAX_PENDING: usize = 30;
 
 impl Decoder {
-    /// Starts decoding `codec` on `device`; pictures go to `picture`, and `failed` is called
-    /// when an access unit could not be decoded (a keyframe is then due), with `true` when no
-    /// decoder could be made for the stream at all (not for a lost device: a decoder on the
-    /// new one is then due).
+    /// Starts decoding `codec` on `device`; pictures go to `picture`. An access unit that
+    /// cannot be decoded fails the stream until the next keyframe (see [`Self::failed`]), and
+    /// `unsupported` is called when the system has no decoder for it at all.
     pub fn start(
         codec: EncodedVideoCodec,
         screen: usize,
         device: ID3D11Device,
         mut picture: impl FnMut(Decoded) + Send + 'static,
-        mut failed: impl FnMut(bool) + Send + 'static,
+        mut unsupported: impl FnMut() + Send + 'static,
     ) -> Self {
         let (units, received) = mpsc::channel::<(Vec<u8>, bool)>();
         let ours = SendDevice(device.clone());
@@ -314,14 +330,31 @@ impl Decoder {
         let taken = pending.clone();
         let skipping = Arc::new(AtomicBool::new(false));
         let skip = skipping.clone();
+        let keyframes = Arc::new(AtomicU64::new(0));
+        let failed_at = Arc::new(AtomicU64::new(0));
+        let fail = failed_at.clone();
         let _ = std::thread::Builder::new()
             .name("video-decoder".into())
             .spawn(move || {
                 let device = device;
                 let mut session: Option<Session> = None;
                 let mut time = 0i64;
+                // The keyframes taken: a failure is after the last of them.
+                let mut keyframes_taken = 0u64;
+                let mut failed = |e: &anyhow::Error, keyframes_taken: u64| {
+                    fail.fetch_max(keyframes_taken, Ordering::Relaxed);
+                    // Only for want of a decoder does the stream leave the hardware: any other
+                    // failure (a lost device, a decoder refusing a size) is tried again at the
+                    // next keyframe.
+                    if e.downcast_ref::<NoDecoder>().is_some() {
+                        unsupported();
+                    }
+                };
                 while let Ok((unit, keyframe)) = received.recv() {
                     taken.fetch_sub(1, Ordering::Relaxed);
+                    if keyframe {
+                        keyframes_taken += 1;
+                    }
                     // Fallen behind: what waits is late, the stream goes on from its keyframe.
                     if keyframe {
                         skip.store(false, Ordering::Relaxed);
@@ -336,9 +369,7 @@ impl Decoder {
                             Ok(s) => session = Some(s),
                             Err(e) => {
                                 warn!("{codec:?} decoder not made: {e:#}");
-                                // On a lost device the stream is still for the hardware: it
-                                // starts again on the next one, from a keyframe.
-                                failed(crate::renderer::removed(&device.0).is_ok());
+                                failed(&e, keyframes_taken);
                                 continue;
                             }
                         }
@@ -355,7 +386,7 @@ impl Decoder {
                             Ok(s) => session = Some(s),
                             Err(e) => {
                                 warn!("{codec:?} decoder not made: {e:#}");
-                                failed(crate::renderer::removed(&device.0).is_ok());
+                                failed(&e, keyframes_taken);
                                 continue;
                             }
                         }
@@ -369,7 +400,7 @@ impl Decoder {
                         warn!("{codec:?} access unit not decoded: {e:#}");
                         // Start over from the next keyframe.
                         session = None;
-                        failed(false);
+                        failed(&e, keyframes_taken);
                     }
                 }
                 debug!("{codec:?} decoder stopped");
@@ -378,11 +409,16 @@ impl Decoder {
             units,
             pending,
             skipping,
+            keyframes,
+            failed_at,
             device: ours,
         }
     }
 
     pub fn decode(&self, unit: &[u8], keyframe: bool) {
+        if keyframe {
+            self.keyframes.fetch_add(1, Ordering::Relaxed);
+        }
         self.pending.fetch_add(1, Ordering::Relaxed);
         if self.units.send((unit.to_vec(), keyframe)).is_err() {
             self.pending.fetch_sub(1, Ordering::Relaxed);
@@ -397,9 +433,18 @@ impl Decoder {
 
     /// Drops the access units waiting, and those to come, until the next keyframe: after
     /// falling behind, the stream starts again from the first keyframe, without the late
-    /// units before it making it fall behind once more.
+    /// units before it making it fall behind once more. The stream fails until then.
     pub fn skip_to_keyframe(&self) {
         self.skipping.store(true, Ordering::Relaxed);
+        self.failed_at
+            .fetch_max(self.keyframes.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    /// Whether the stream failed since the last keyframe sent: its deltas are of no use until
+    /// the next one.
+    pub fn failed(&self) -> bool {
+        let at = self.failed_at.load(Ordering::Relaxed);
+        at != 0 && at == self.keyframes.load(Ordering::Relaxed)
     }
 
     /// Whether the system removed the device this decodes on: a new decoder is then due.
@@ -449,7 +494,7 @@ impl Session {
         } else {
             Layout::Nv12
         };
-        let (transform, name) = d3d11_decoder(codec)?;
+        let (transform, name) = d3d11_decoder(codec).map_err(|e| e.context(NoDecoder))?;
         // SAFETY: COM calls on objects we own, with valid arguments.
         unsafe {
             let attributes = transform.GetAttributes()?;
