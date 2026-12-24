@@ -153,7 +153,7 @@
     "sound": "buffer {buffer} ms, concealed {percent}% ({times} times)",
     "sound_timing": "stretched {slowed} ms, squeezed {sped} ms; playback queue: ran dry {underruns} times, caught up {catch_ups} times ({dropped} ms dropped)",
     "ciphers": "DTLS {dtls}, SRTP {srtp}",
-    "screen_line": "{label}: {width} × {height}, {fps} frames/s, {rate}, lost: {dropped}",
+    "screen_line": "{label}: {width} × {height}, {fps} frames/s, {rate}, lost: {dropped}, pauses (or screen at rest): {pauses}",
     "latency": "Estimated latency: {latency}",
     "screen": "Screen {number}",
     "screen_latency": "estimated latency: {latency}",

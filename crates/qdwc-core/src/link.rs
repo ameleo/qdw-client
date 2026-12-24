@@ -105,7 +105,8 @@ impl Link {
 }
 
 /// `value` as a broker's or server's origin: `https://host[:port]`, or `http://` to this
-/// machine; no user, path, query or fragment.
+/// machine; no user, path, query or fragment. Written one way only, as the user's word for it
+/// is kept by origin: without its scheme's default port, nor the final dot of a host name.
 fn origin(value: &str) -> Result<String> {
     let (scheme, rest) = value
         .split_once("://")
@@ -129,6 +130,8 @@ fn origin(value: &str) -> Result<String> {
             // The port with its colon, as after a bracketed address.
             let host = authority.split(':').next().unwrap_or(authority);
             let port = &authority[host.len()..];
+            // `example.org.` is `example.org`.
+            let host = host.strip_suffix('.').unwrap_or(host);
             let valid = |label: &str| {
                 !label.is_empty()
                     && label.len() <= 63
@@ -154,7 +157,10 @@ fn origin(value: &str) -> Result<String> {
             if number == 0 || digits.starts_with('0') {
                 bail!("unreadable broker port: {value:?}");
             }
-            format!(":{number}")
+            match (scheme.as_str(), number) {
+                ("https", 443) | ("http", 80) => String::new(),
+                _ => format!(":{number}"),
+            }
         }
     };
     match scheme.as_str() {
@@ -244,6 +250,31 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(link.origin, "https://broker.example");
+    }
+
+    #[test]
+    fn an_origin_is_written_one_way() {
+        for (broker, origin) in [
+            ("https://Broker.Example:443", "https://broker.example"),
+            ("https://broker.example.", "https://broker.example"),
+            ("https://broker.example.:443/", "https://broker.example"),
+            ("https://[::1]:443", "https://[::1]"),
+            ("http://localhost:80", "http://localhost"),
+            ("https://broker.example:80", "https://broker.example:80"),
+        ] {
+            let link = Link::parse(&format!("qdwc://connect?broker={broker}&vm={VM}")).unwrap();
+            assert_eq!(link.origin, origin, "{broker}");
+        }
+        for wrong in [
+            "https://broker.example..",
+            "https://.",
+            "https://broker..example",
+        ] {
+            assert!(
+                Link::parse(&format!("qdwc://connect?broker={wrong}&vm={VM}")).is_err(),
+                "{wrong}"
+            );
+        }
     }
 
     #[test]

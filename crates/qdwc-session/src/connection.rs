@@ -87,24 +87,26 @@ fn ciphers_text(d: &Diagnostics) -> String {
     )
 }
 
-/// One line per guest screen: its size, frame rate, and pictures lost, then its estimated
-/// latency. With one screen, the first one's figures; with several, each one's (a screen the
+/// One line per guest screen: its size, frame rate, pictures lost and pauses, then its
+/// estimated latency. With one screen, the first one's figures; with several, each one's (a screen the
 /// window does not show still comes, at its own rate).
 fn screens_text(d: &Diagnostics) -> String {
-    // No freeze count: libwebrtc counts one at each long gap between frames, and a server that
-    // sends a frame only when the screen changes makes such gaps on any desktop at rest.
-    let line = |label: String, w: u32, h: u32, fps: f64, kbps: Option<f64>, dropped: u32| {
-        let kbps = kbps.map_or("?".into(), rate);
-        t!(
-            "quality.screen_line",
-            label,
-            width = w,
-            height = h,
-            fps = format!("{fps:.0}"),
-            rate = kbps,
-            dropped
-        )
-    };
+    // Pauses are told as such: libwebrtc counts one at each long gap between frames, which a
+    // desktop at rest makes too, the server sending a frame only when the screen changes.
+    let line =
+        |label: String, w: u32, h: u32, fps: f64, kbps: Option<f64>, dropped: u32, pauses: u32| {
+            let kbps = kbps.map_or("?".into(), rate);
+            t!(
+                "quality.screen_line",
+                label,
+                width = w,
+                height = h,
+                fps = format!("{fps:.0}"),
+                rate = kbps,
+                dropped,
+                pauses
+            )
+        };
     if d.screens.len() < 2 {
         let mut text = line(
             t!("quality.picture").into(),
@@ -113,6 +115,7 @@ fn screens_text(d: &Diagnostics) -> String {
             d.fps,
             Some(d.sample.kbps),
             d.frames_dropped,
+            d.freezes,
         );
         if let Some(latency) = latency_text(d, d.screens.first(), true) {
             text.push('\n');
@@ -131,6 +134,7 @@ fn screens_text(d: &Diagnostics) -> String {
                 v.fps,
                 v.kbps,
                 v.frames_dropped,
+                v.freezes,
             );
             if let Some(latency) = latency_text(d, Some(v), i == 0) {
                 text.push_str("\n    ");
