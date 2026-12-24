@@ -2,8 +2,8 @@
 
 //! The client's signalling against a stand-in for qemu-dbus-webrtc: a WebSocket server speaking
 //! `qdw.v1` like the real one (wait for Hello, check the codec, offer, take the answer, trickle
-//! candidates both ways), with libwebrtc sending AV1 in place of webrtcbin. The client must end up
-//! receiving the video still encoded.
+//! candidates both ways), with libwebrtc sending AV1 in place of the server's own stack. The
+//! client must end up receiving the video still encoded.
 
 use std::time::Duration;
 

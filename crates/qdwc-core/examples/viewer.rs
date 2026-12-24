@@ -2,9 +2,10 @@
 
 //! Connects to a qemu-dbus-webrtc server and prints, every second and for each guest head, what
 //! arrives: codec, profile (hence chroma), keyframes, frame rate and bitrate. Nothing is decoded
-//! yet: VP9, AV1 and H.265 are passed through.
+//! here: VP9, AV1 and H.265 are passed through and counted.
 //!
-//! `cargo run --example viewer -- ws://host:8090/ws` (`RUST_LOG=debug` prints the SDP).
+//! `cargo run --example viewer -- ws://host:8090/vm/<uuid>/signal` (`RUST_LOG=debug` prints the
+//! SDP); without a URL, the `fake_server` example's.
 
 use std::time::{Duration, Instant};
 
@@ -19,7 +20,7 @@ async fn main() -> anyhow::Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let url = std::env::args()
         .nth(1)
-        .unwrap_or_else(|| "ws://127.0.0.1:8090/ws".into());
+        .unwrap_or_else(|| "ws://127.0.0.1:8091/ws".into());
 
     let mut session = qdwc_core::signalling::connect(
         &url,

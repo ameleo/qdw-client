@@ -39,7 +39,6 @@ pub struct Diagnostics {
     pub height: u32,
     pub frames_decoded: u32,
     pub frames_dropped: u32,
-    pub freezes: u32,
     pub nacks: u32,
     pub plis: u32,
     /// Media type and SDP parameters of the video codec in use, e.g. "video/VP9" "profile-id=1".
@@ -74,7 +73,6 @@ pub struct ScreenVideo {
     pub height: u32,
     pub frames_decoded: u32,
     pub frames_dropped: u32,
-    pub freezes: u32,
     /// What its jitter buffer held each frame, in ms, over the session (the first screen's is
     /// `Diagnostics::video_buffer_ms`, over the last interval).
     pub buffer_ms: Option<f64>,
@@ -266,7 +264,6 @@ pub fn read(report: &[RtcStats], sample: Sample, screen_mids: &[String]) -> Diag
                     height: s.inbound.frame_height,
                     frames_decoded: s.inbound.frames_decoded,
                     frames_dropped: s.inbound.frames_dropped,
-                    freezes: s.inbound.freeze_count,
                     buffer_ms: (s.inbound.jitter_buffer_emitted_count > 0).then(|| {
                         s.inbound.jitter_buffer_delay / s.inbound.jitter_buffer_emitted_count as f64
                             * 1000.0
@@ -295,7 +292,6 @@ pub fn read(report: &[RtcStats], sample: Sample, screen_mids: &[String]) -> Diag
                 d.height = s.inbound.frame_height;
                 d.frames_decoded = s.inbound.frames_decoded;
                 d.frames_dropped = s.inbound.frames_dropped;
-                d.freezes = s.inbound.freeze_count;
                 d.nacks = s.inbound.nack_count;
                 d.plis = s.inbound.pli_count;
                 d.decoder = s.inbound.decoder_implementation.clone();
