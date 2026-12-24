@@ -82,15 +82,26 @@ impl Frames {
         let mut buffer = NV12Buffer::new(width, height);
         let (sy, suv) = buffer.strides();
         let (dy, duv) = buffer.data_mut();
-        let rows = |src: &[u8], src_pitch: u32, dst: &mut [u8], dst_pitch: u32, count: u32| {
+        // A plane shorter than its rows (a capture that gives less) leaves the rest black.
+        let rows = |src: &[u8],
+                    src_pitch: u32,
+                    dst: &mut [u8],
+                    dst_pitch: u32,
+                    count: u32,
+                    bytes: usize| {
             for row in 0..count as usize {
                 let (s, d) = (row * src_pitch as usize, row * dst_pitch as usize);
-                let n = (width as usize).min(src.len().saturating_sub(s));
+                if s >= src.len() || d >= dst.len() {
+                    break;
+                }
+                let n = bytes.min(src.len() - s).min(dst.len() - d);
                 dst[d..d + n].copy_from_slice(&src[s..s + n]);
             }
         };
-        rows(y.0, y.1, dy, sy, height);
-        rows(uv.0, uv.1, duv, suv, height.div_ceil(2));
+        rows(y.0, y.1, dy, sy, height, width as usize);
+        // A chroma row is a U and a V for every two pixels, the last one too at an odd width.
+        let chroma = width.div_ceil(2) as usize * 2;
+        rows(uv.0, uv.1, duv, suv, height.div_ceil(2), chroma);
         // A real time: the encoder's rate control reads the frame rate from it.
         self.source.capture_frame(&VideoFrame {
             rotation: VideoRotation::VideoRotation0,
@@ -173,6 +184,9 @@ impl Shared {
 struct Running {
     streaming: HashMap<u32, Streaming>,
     asked: Asked,
+    /// Each camera's opening, one at a time: two opens of one camera would race for its
+    /// sender's track, and for the device, which most cameras give to one at a time.
+    opening: HashMap<u32, Arc<Mutex<()>>>,
 }
 
 /// What the guest last asked of each camera, a Start or a Stop, counted per camera: a camera
@@ -199,6 +213,11 @@ impl Asked {
         *turn += 1;
         *started = start;
         *turn
+    }
+
+    /// Whether the Start of `turn` is still what the guest last asked of camera `id`.
+    fn latest(&self, id: u32, turn: u64) -> bool {
+        self.0.get(&id).is_some_and(|&(last, _)| last == turn)
     }
 
     /// What becomes of camera `id` opened for the Start of `turn`.
@@ -276,12 +295,22 @@ impl Cameras {
                     }
                 }
                 Some(camera_message::Message::Start(start)) => {
-                    let turn = state.lock().unwrap().asked.ask(start.id, true);
+                    let (turn, opening) = {
+                        let mut running = state.lock().unwrap();
+                        let turn = running.asked.ask(start.id, true);
+                        (turn, running.opening.entry(start.id).or_default().clone())
+                    };
                     let (system, pc, factory, state) =
                         (system.clone(), pc.clone(), factory.clone(), state.clone());
                     // Opening a camera takes a moment.
                     runtime.spawn_blocking(move || {
                         let id = start.id;
+                        let _opening = opening.lock().unwrap();
+                        // Asked again while an earlier open ran: the later request decides.
+                        if !state.lock().unwrap().asked.latest(id, turn) {
+                            debug!("camera {id} asked again before it opened");
+                            return;
+                        }
                         let streaming = match begin(system.as_ref(), &pc, &factory, &start) {
                             Ok(streaming) => streaming,
                             Err(e) => {
@@ -301,13 +330,12 @@ impl Cameras {
                             }
                             outcome
                         };
+                        // Its track comes off: a later Start opens after this one, and sets its own.
                         match outcome {
-                            Opened::Stopped => {
-                                info!("camera {id} stopped while it opened");
-                                let _ = streaming.sender.set_track(None);
-                            }
+                            Opened::Stopped => info!("camera {id} stopped while it opened"),
                             _ => debug!("camera {id} started again meanwhile"),
                         }
+                        let _ = streaming.sender.set_track(None);
                     });
                 }
                 Some(camera_message::Message::Stop(CameraStop { id })) => {
@@ -531,6 +559,19 @@ mod tests {
         let other = asked.ask(2, true);
         asked.ask(1, false);
         assert_eq!(asked.opened(2, other), Opened::Wanted);
+    }
+
+    #[test]
+    fn an_open_asked_again_meanwhile_is_not_made() {
+        let mut asked = Asked::default();
+        // Start, Stop, Start: the first open, waiting for none, finds it is no longer the
+        // latest and is not made; the last one is.
+        let first = asked.ask(1, true);
+        asked.ask(1, false);
+        let last = asked.ask(1, true);
+        assert!(!asked.latest(1, first));
+        assert!(asked.latest(1, last));
+        assert!(!asked.latest(2, 1));
     }
 
     #[test]
