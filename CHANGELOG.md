@@ -3,6 +3,33 @@
 This file lists the changes in each release. The builds are available on the
 [releases page](https://github.com/ameleo/qdw-client/releases).
 
+## 0.1.8 — 2026-12-24
+
+What a code review found, security, bugs and conformance, fixed:
+
+- USB: turning USB off detaches the devices from the guest. Bulk reads in flight are bounded,
+  high-bandwidth endpoints keep their transactions per microframe, a device can be unconfigured
+  (SET_CONFIGURATION 0), and an interrupt endpoint that fails says why.
+- Printers and scanners: an IPP address without a port is on 631, texts keep their language, the
+  printers' answers are read up to a bound. A request to a printer is never redirected, a printer
+  that wants TLS is asked again with `ipps://`, and discovery asks a few printers at a time.
+- Clipboard: the guest's images, file locks and reads are bounded, and file names Windows does not
+  take are refused.
+- Video: a decoder failure no longer turns the software decoder on for good, and the picture is
+  drawn again when a modal loop held it.
+- Cameras: a camera opens once at a time, NV12 copies stay within the frame, and cameras plugged
+  in or out during a session reach the guest, or leave it.
+- The window keeps its place under a task bar on the top or left of the screen.
+- The connection details show how the sound kept time, the ciphers, and the picture's pauses.
+- Signing in to the broker no longer waits on a browser connection that sends nothing.
+- A `qdwc://` link's broker is recognised whatever the way its address is written (`:443`, final
+  dot), and a `ws://` broker only on this machine.
+- Copied Windows images in every DIB layout reach the guest as PNG.
+- The USB debug log tells where a transfer's time goes inside the client.
+
+It installs as 0.1.3 does, in the
+[changelog](https://github.com/ameleo/qdw-client/blob/main/CHANGELOG.md#013--2026-12-18).
+
 ## 0.1.7 — 2026-12-23
 
 - Smooth video above the screen's rate: a picture is drawn when the screen takes one, always the
