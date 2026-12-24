@@ -226,12 +226,28 @@ struct Listing {
 fn safe(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
-        && !path.contains(':')
-        && !path.contains('\\')
-        && path
-            .split('/')
-            .all(|c| !c.is_empty() && c != "." && c != "..")
+        && path.split('/').all(windows_name)
         && path.encode_utf16().count() < NAME_UNITS
+}
+
+/// Whether `name` is a file or folder name Windows takes as it is: no character it reserves
+/// (`:` would name a stream, `\\` a folder), no control character, no dot or space at its end
+/// (dropped), and not a device's (`CON`, `NUL.txt`, `COM1`…).
+fn windows_name(name: &str) -> bool {
+    const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let device = DEVICES.iter().any(|d| stem.eq_ignore_ascii_case(d))
+        || (stem.len() == 4
+            && ["COM", "LPT"]
+                .iter()
+                .any(|p| stem.as_bytes()[..3].eq_ignore_ascii_case(p.as_bytes()))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'));
+    !name.is_empty()
+        && !name.ends_with(['.', ' '])
+        && !name
+            .chars()
+            .any(|c| c < ' ' || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
+        && !device
 }
 
 #[derive(Default)]
@@ -317,9 +333,16 @@ impl Files {
                     nFileSizeLow: file.size as u32,
                     ..Default::default()
                 };
-                if file.modified_ms > 0 {
+                // The guest's time, in 100 ns from 1601: none when it is out of range.
+                let time = file
+                    .modified_ms
+                    .checked_add(FILETIME_TO_UNIX_MS)
+                    .and_then(|ms| u64::try_from(ms).ok())
+                    .and_then(|ms| ms.checked_mul(10_000));
+                if file.modified_ms > 0
+                    && let Some(t) = time
+                {
                     d.dwFlags |= FD_WRITESTIME;
-                    let t = (file.modified_ms + FILETIME_TO_UNIX_MS) as u64 * 10_000;
                     d.ftLastWriteTime = FILETIME {
                         dwLowDateTime: t as u32,
                         dwHighDateTime: (t >> 32) as u32,
@@ -681,5 +704,37 @@ mod tests {
             assert!(!safe(bad), "{bad:?} accepted");
         }
         assert!(!safe(&"x".repeat(260)));
+    }
+
+    #[test]
+    fn names_windows_does_not_take_are_refused() {
+        for good in [
+            "CONTRACT.pdf",
+            "com10.txt",
+            "a.b.c",
+            "été/àé.txt",
+            "LPT",
+            "nul_x",
+        ] {
+            assert!(safe(good), "{good:?} refused");
+        }
+        for bad in [
+            "CON",
+            "nul.txt",
+            "a/Com1.log",
+            "LPT9",
+            "aux .txt",
+            "dot.",
+            "space ",
+            "a?b",
+            "a*b",
+            "a<b",
+            "a|b",
+            "a\"b",
+            "tab\tname",
+            "folder./x",
+        ] {
+            assert!(!safe(bad), "{bad:?} accepted");
+        }
     }
 }

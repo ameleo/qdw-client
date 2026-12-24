@@ -94,6 +94,8 @@ use windows::core::{HSTRING, w};
 
 /// A new picture is in [`PICTURE`].
 const WM_APP_PICTURE: u32 = WM_APP + 1;
+/// The guest's reads of our clipboard or files served at once; the others wait their turn.
+const CLIPBOARD_READS: usize = 8;
 /// The session ended; the reason is in [`STATUS`].
 const WM_APP_ENDED: u32 = WM_APP + 2;
 /// A new guest pointer shape: remake the cursor.
@@ -1141,6 +1143,9 @@ async fn session(url: &str, hwnd: isize) -> Result<()> {
     POINTER_RELATIVE.store(false, Ordering::Relaxed);
     post(hwnd, WM_APP_POINTER_MODE);
     let mut offer = session.offer.clone();
+    // The guest's reads of our clipboard and files at once: each may hold a whole image, or a
+    // piece of a file, until it is sent.
+    let clipboard_reads = Arc::new(tokio::sync::Semaphore::new(CLIPBOARD_READS));
     loop {
         tokio::select! {
             Ok(()) = offer.changed() => {
@@ -1223,7 +1228,9 @@ async fn session(url: &str, hwnd: isize) -> Result<()> {
                     // The guest pastes: read the client clipboard off the window's thread,
                     // which may itself be waiting on a paste.
                     let sender = session.clipboard_sender.clone();
+                    let reads = clipboard_reads.clone();
                     tokio::spawn(async move {
+                        let Ok(_read) = reads.acquire_owned().await else { return };
                         let local = tokio::task::spawn_blocking(move || clipboard::read_local(&mimes))
                             .await
                             .ok()
@@ -1241,7 +1248,9 @@ async fn session(url: &str, hwnd: isize) -> Result<()> {
                     // The guest pastes our files: read from disk off the window's thread.
                     let sender = session.clipboard_sender.clone();
                     let asked = std::time::Instant::now();
+                    let reads = clipboard_reads.clone();
                     tokio::spawn(async move {
+                        let Ok(_read) = reads.acquire_owned().await else { return };
                         let answer = tokio::task::spawn_blocking(move || {
                             clipboard::read_file(index, ask, locked)
                         })
