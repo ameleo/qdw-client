@@ -375,24 +375,24 @@ impl Drop for Streaming {
 }
 
 /// The client's cameras as the settings share them: none while they are off, and not even
-/// opened to be listed until the user turns them on.
+/// opened to be listed until the user turns them on. Listed once some are found: a search that
+/// found none (no camera plugged in yet, or one busy) is made again at the next need.
 #[derive(Default)]
-pub struct SharedCameras(std::sync::OnceLock<Option<LocalCameras>>);
+pub struct SharedCameras(Mutex<Option<Arc<LocalCameras>>>);
 
 impl SharedCameras {
-    fn local(&self) -> Option<&LocalCameras> {
+    fn local(&self) -> Option<Arc<LocalCameras>> {
         if !crate::settings::current().cameras {
             return None;
         }
-        self.0
-            .get_or_init(|| {
-                let local = LocalCameras::new();
-                if local.is_none() {
-                    info!("no camera redirected");
-                }
-                local
-            })
-            .as_ref()
+        let mut local = self.0.lock().unwrap();
+        if local.is_none() {
+            *local = LocalCameras::new().map(Arc::new);
+            if local.is_none() {
+                info!("no camera redirected");
+            }
+        }
+        local.clone()
     }
 }
 
