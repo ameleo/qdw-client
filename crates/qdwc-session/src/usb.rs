@@ -27,10 +27,12 @@ use ironrdp_dvc::{DvcClientProcessor, DvcMessage, DvcProcessor};
 use ironrdp_rdpeusb::client::{UrbdrcControlClient, UrbdrcDeviceClient};
 use ironrdp_rdpeusb::io::{
     CompletionData, DeviceAnnounce, DeviceText, IoControlCompletionResult, RequestId,
-    TransferInCompletionResult, TransferOutCompletionResult,
+    TransferInCompletionResult, TransferInPacket, TransferOutCompletionResult, TsUrbInKind,
+    TsUrbInPacket, UrbFunction,
 };
 use ironrdp_rdpeusb::pdu::header::InterfaceId;
 use ironrdp_rdpeusb::pdu::sink::DeviceSpeed;
+use ironrdp_rdpeusb::pdu::usb_dev::ts_urb::TsUrbSelectConfig;
 use ironrdp_rdpeusb::pdu::utils::PipeHandle;
 use ironrdp_rdpeusb::server::{
     UrbdrcControlServer, UrbdrcControlServerBackend, UrbdrcDeviceServer, UrbdrcDeviceServerBackend,
@@ -609,8 +611,9 @@ impl UrbdrcDeviceServerBackend for DeviceBackend {
 /// What a request of the in-process server was for.
 enum Kind {
     Transfer,
-    /// Selecting a configuration: its descriptor, kept for later interface selections.
-    Configuration(Vec<u8>),
+    /// Selecting a configuration: its descriptor, kept for later interface selections, none
+    /// when unconfiguring.
+    Configuration(Option<Vec<u8>>),
     Interface(u8),
     ClearHalt,
     Reset,
@@ -1130,8 +1133,22 @@ fn build(channel: &Channel, request: Request) -> Result<(Built, Kind), Status> {
                 })
                 .collect();
             let built = translate::select_configuration(set, &selections).map_err(invalid)?;
-            (Built::In(built), Kind::Configuration(raw))
+            (Built::In(built), Kind::Configuration(Some(raw)))
         }
+        // A select-configuration without a descriptor is the URB for SET_CONFIGURATION(0).
+        Request::Unconfigure => (
+            Built::In(TransferInPacket {
+                ts_urb: TsUrbInPacket {
+                    kind: TsUrbInKind::SelectConfig(TsUrbSelectConfig {
+                        usbd_ifaces: Vec::new(),
+                        desc: None,
+                    }),
+                    func: UrbFunction::URB_FUNCTION_SELECT_CONFIGURATION,
+                },
+                output_buffer_size: 0,
+            }),
+            Kind::Configuration(None),
+        ),
         Request::SetAltSetting { interface, alt } => {
             let Some((handle, raw)) = &channel.configuration else {
                 return Err(Status::Inval);
@@ -1233,7 +1250,7 @@ fn complete(channel: &mut Channel, kind: Kind, completion: CompletionData) -> Co
                             .map(move |p| (p.endpoint_address, (i.interface_number, p.pipe_handle)))
                     })
                     .collect();
-                channel.configuration = Some((result.config_handle, raw));
+                channel.configuration = raw.map(|raw| (result.config_handle, raw));
                 Completion::failed(Status::Success)
             }
             Ok(Err(e)) => Completion::failed(status_of(Err(e))),

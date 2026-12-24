@@ -39,6 +39,8 @@ pub enum Request {
     },
     /// SET_CONFIGURATION: the device's interfaces at their first alternate setting.
     SetConfiguration(Configuration),
+    /// SET_CONFIGURATION(0): the device back to its address state, its pipes closed.
+    Unconfigure,
     /// SET_INTERFACE.
     SetAltSetting { interface: u8, alt: u8 },
     /// CLEAR_FEATURE(ENDPOINT_HALT) on `endpoint`, and the pipe reset that goes with it.
@@ -377,6 +379,14 @@ impl Host {
                     actions,
                 );
             }
+            Packet::SetConfiguration(0) => {
+                self.stop_all_receiving(actions);
+                self.submit(
+                    Pending::SetConfiguration(id, 0),
+                    Request::Unconfigure,
+                    actions,
+                );
+            }
             Packet::SetConfiguration(value) => {
                 match self
                     .configurations
@@ -582,16 +592,16 @@ impl Host {
                     );
                     self.poll(endpoint, &mut actions);
                 } else {
-                    // Stopped otherwise than asked: the guest is told with a stall.
+                    // Stopped otherwise than asked: the guest is told why, unless it was
+                    // cancelled here, which only a reset or a new configuration does.
                     self.receiving.remove(&endpoint);
-                    self.send(
-                        0,
-                        &Packet::InterruptReceivingStatus {
-                            status: Status::Stall,
-                            endpoint,
-                        },
-                        &mut actions,
-                    );
+                    if status != Status::Cancelled {
+                        self.send(
+                            0,
+                            &Packet::InterruptReceivingStatus { status, endpoint },
+                            &mut actions,
+                        );
+                    }
                 }
             }
             Pending::SetConfiguration(id, value) => {
@@ -1264,6 +1274,56 @@ mod tests {
         // An unknown configuration is refused without asking the device.
         let actions = host.from_guest(&guest.codec.write(10, &Packet::SetConfiguration(4)));
         assert!(submitted(&actions).is_empty());
+    }
+
+    #[test]
+    fn configuration_zero_unconfigures_the_device() {
+        let (mut host, mut guest) = yubikey();
+        let start = guest
+            .codec
+            .write(3, &Packet::StartInterruptReceiving { endpoint: 0x84 });
+        let (poll, _) = submitted(&host.from_guest(&start)).remove(0);
+        // The poll is stopped and the device asked to drop its configuration.
+        let actions = host.from_guest(&guest.codec.write(9, &Packet::SetConfiguration(0)));
+        assert!(actions.contains(&Action::Cancel(poll)));
+        let (op, request) = submitted(&actions).remove(0);
+        assert_eq!(request, Request::Unconfigure);
+        assert!(
+            host.completed(poll, Completion::failed(Status::Cancelled))
+                .is_empty()
+        );
+        let packets = guest.read(&host.completed(op, read(&[])));
+        assert!(matches!(&packets[1].1, Packet::InterfaceInfo(i) if i.is_empty()));
+        assert_eq!(
+            packets[2],
+            (
+                9,
+                Packet::ConfigurationStatus {
+                    status: Status::Success,
+                    configuration: 0
+                }
+            )
+        );
+    }
+
+    #[test]
+    fn an_interrupt_poll_that_fails_says_why() {
+        let (mut host, mut guest) = yubikey();
+        let start = guest
+            .codec
+            .write(3, &Packet::StartInterruptReceiving { endpoint: 0x84 });
+        let (op, _) = submitted(&host.from_guest(&start)).remove(0);
+        let packets = guest.read(&host.completed(op, Completion::failed(Status::IoError)));
+        assert_eq!(
+            packets,
+            vec![(
+                0,
+                Packet::InterruptReceivingStatus {
+                    status: Status::IoError,
+                    endpoint: 0x84
+                }
+            )]
+        );
     }
 
     #[test]
