@@ -16,7 +16,7 @@ use log::{debug, info, warn};
 use qdw_protocol::Message as _;
 use qdw_protocol::v1::{
     ClientMessage, ControlMessage, DeviceMap, EncodeLatency, Hello, IceCandidate as WireIce, Input,
-    InputEvent, Leave, Monitor, MonitorLayout, PointerUpdate, PowerAction, ServerMessage,
+    InputEvent, Leave, Monitor, MonitorLayout, PointerUpdate, ServerMessage,
     SessionDescription as WireSdp, VideoPause, client_message, control_message, ended,
     server_message,
 };
@@ -90,8 +90,6 @@ pub struct Session {
 pub struct Offer {
     /// Its name, for the user; empty from a server that does not say it.
     pub vm_name: String,
-    /// What the user may ask of the VM beyond its console (a reset).
-    pub power_actions: Vec<PowerAction>,
     /// How many USB devices the client may attach at once; none for a shadow client.
     pub usb_slots: u32,
 }
@@ -647,8 +645,8 @@ enum Local {
     Close,
 }
 
-/// Connects to the signalling WebSocket at `url` (for example `wss://host:8090/ws`) and starts a
-/// session whose `passthrough` codecs reach the application still encoded.
+/// Connects to the signalling WebSocket at `url` (for example `wss://host:8090/vm/<uuid>/signal`)
+/// and starts a session whose `passthrough` codecs reach the application still encoded.
 ///
 /// Over `wss`, the server's certificate must be trusted by the system or be one of `pinned`;
 /// otherwise the error holds a [`crate::tls::UntrustedCertificate`] (`downcast_ref`), for the
@@ -1069,7 +1067,6 @@ async fn run(
                         usb_slots.store(offer.usb_slots, std::sync::atomic::Ordering::Relaxed);
                         offer_tx.send_replace(Some(Offer {
                             vm_name: offer.vm_name.clone(),
-                            power_actions: offer.power_actions().collect(),
                             usb_slots: offer.usb_slots,
                         }));
                         mids = sdp

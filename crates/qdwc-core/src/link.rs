@@ -240,7 +240,7 @@ mod tests {
     #[test]
     fn a_link_sets_no_option() {
         let link = Link::parse(&format!(
-            "qdwc://connect?broker=https://broker.example&vm={VM}&drive=C&ticket=x"
+            "qdwc://connect?broker=https://broker.example&vm={VM}&quality=high&ticket=x"
         ))
         .unwrap();
         assert_eq!(link.origin, "https://broker.example");

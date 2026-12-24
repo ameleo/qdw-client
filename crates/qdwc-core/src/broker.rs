@@ -12,15 +12,14 @@
 //!   `code_verifier` and `redirect_uri`, or `grant_type=refresh_token` with `refresh_token`;
 //!   the refresh token changes at each use, and an old one replayed revokes them all;
 //! - `POST /api/portal/desktop/<vm>/ticket` with the access token: `{"ticket": "…"}`, valid
-//!   once and for 30 seconds, for `/portal/desktop/<vm>/signal?ticket=…`;
-//! - `POST /api/client/revoke`, form-encoded `token`: signs out.
+//!   once and for 30 seconds, for `/portal/desktop/<vm>/signal?ticket=…`.
 
 use crate::t;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use base64::Engine as _;
-use log::{info, warn};
+use log::info;
 use sha2::Digest as _;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -54,7 +53,8 @@ impl Desktop {
         let (scheme, rest) = url.split_once("://")?;
         let scheme = match scheme {
             "wss" => "https",
-            "ws" => "http",
+            // The broker's tokens go in the clear: only to this machine.
+            "ws" if crate::signalling::protects_account(url) => "http",
             _ => return None,
         };
         let (authority, path) = rest.split_once('/')?;
@@ -308,21 +308,6 @@ impl Broker {
             reason,
         }
         .into())
-    }
-
-    /// Signs out: the broker forgets the `refresh` token and every token it led to.
-    pub async fn revoke(&self, refresh: &str) -> Result<()> {
-        let response = self
-            .http
-            .post(format!("{}/api/client/revoke", self.origin))
-            .form(&[("token", refresh)])
-            .send()
-            .await
-            .map_err(|e| self.failed(e))?;
-        if !response.status().is_success() {
-            warn!("the broker did not sign out: {}", response.status());
-        }
-        Ok(())
     }
 }
 

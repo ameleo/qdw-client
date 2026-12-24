@@ -151,6 +151,8 @@
   "quality": {
     "no_sound": "pas de son reçu",
     "sound": "tampon {buffer} ms, reconstitué {percent} % ({times} fois)",
+    "sound_timing": "étiré {slowed} ms, accéléré {sped} ms ; file de lecture : vide {underruns} fois, rattrapée {catch_ups} fois ({dropped} ms jetées)",
+    "ciphers": "DTLS {dtls}, SRTP {srtp}",
     "screen_line": "{label} : {width} × {height}, {fps} images/s, {rate}, perdues : {dropped}",
     "latency": "Latence estimée : {latency}",
     "screen": "Écran {number}",
@@ -193,6 +195,7 @@
       "",
       "[Réseau]",
       "Transport : {path}, {encrypted}",
+      "Chiffrements : {ciphers}",
       "Aller-retour : {rtt}, pertes : {loss} %, gigue : {jitter} ms",
       "Débit reçu : {received}{available}",
       "Débit émis : {sent}{outgoing}",

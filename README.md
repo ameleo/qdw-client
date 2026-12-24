@@ -42,7 +42,7 @@ Status: **early development**.
 | | Per-monitor DPI | ✅ | ⬜ | ⬜ | |
 | | Settings | ✅ | ⬜ | ⬜ | redirections, all off by default, applied live |
 | | English and French | ✅ | ⬜ | ⬜ | Windows' display language |
-| Packaging | Microsoft Store package | ⬜ | – | – | |
+| Packaging | Microsoft Store package | 🚧 | – | – | MSIX built and signed for tests, Store listing pending |
 
 ## Layout
 

@@ -25,7 +25,8 @@ decoder of its choice (hardware, zero-copy, 4:4:4). Codecs left out keep libwebr
   (new): `PassthroughVideoDecoder` wraps each access unit in an `EncodedVideoFrameBuffer`;
   `PassthroughVideoDecoderFactory` advertises the profiles of the selected codecs the
   application can show (VP9 0 and 1, AV1 Main and High, H.265 Main, and its Range Extensions only
-  with the application's `PassthroughFullChromaBit` flag, H.264 up to High 4:4:4 Predictive) and
+  with the application's `PassthroughFullChromaBit` flag, H.264 up to High 4:4:4 Predictive, which
+  the client itself does not select: only the `codecs` example passes it through) and
   delegates other codecs to LiveKit's factory. The 4:4:4 profiles come first, as a preference.
   VP9 2 and 3 and H.265 Main 10 are left out: their 10-bit pictures cannot be drawn. A keyframe request from the
   application makes the next delta frame fail, so libwebrtc sends a PLI. Each decoder also holds

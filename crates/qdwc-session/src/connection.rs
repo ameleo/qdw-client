@@ -43,17 +43,47 @@ pub fn store(diagnostics: Diagnostics) {
     *LATEST.lock().unwrap() = Some(diagnostics);
 }
 
-/// The sound in one line: what libwebrtc's buffer holds, and what it had to make up for.
+/// The sound in two lines: what libwebrtc's buffer holds and what it had to make up for, then
+/// how it kept time (stretching or squeezing the sound) and how the client's queue before the
+/// sound card fared.
 fn audio_text(d: &Diagnostics) -> String {
     let Some(a) = &d.audio else {
         return t!("quality.no_sound").into();
     };
     let percent = decimal(format!("{:.1}", a.concealed_percent));
-    t!(
+    let sound = t!(
         "quality.sound",
         buffer = format!("{:.0}", a.buffer_ms),
         percent,
         times = a.concealment_events
+    );
+    let timing = t!(
+        "quality.sound_timing",
+        slowed = format!("{:.0}", a.slowed_ms),
+        sped = format!("{:.0}", a.sped_up_ms),
+        underruns = a.underruns,
+        catch_ups = a.catch_ups,
+        dropped = a.dropped_ms
+    );
+    format!("{sound}\n{timing}")
+}
+
+/// The DTLS and SRTP ciphers the connection agreed on, "-" before they are known.
+fn ciphers_text(d: &Diagnostics) -> String {
+    if d.dtls_cipher.is_empty() && d.srtp_cipher.is_empty() {
+        return "-".into();
+    }
+    let or_dash = |s: &str| {
+        if s.is_empty() {
+            "-".to_string()
+        } else {
+            s.to_string()
+        }
+    };
+    t!(
+        "quality.ciphers",
+        dtls = or_dash(&d.dtls_cipher),
+        srtp = or_dash(&d.srtp_cipher)
     )
 }
 
@@ -355,6 +385,7 @@ fn details(d: &Diagnostics, host: &str, url: &str) -> String {
         host,
         url,
         encrypted,
+        ciphers = ciphers_text(d),
         rtt,
         available,
         video_buffer,
