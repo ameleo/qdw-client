@@ -99,7 +99,8 @@ enum Pending {
     Probe(Probe),
     /// The guest's control transfer, its reply's fields.
     Control(u64, Control),
-    Bulk(u64, u8),
+    /// The guest's id, the endpoint, and for an IN transfer the bytes it may read.
+    Bulk(u64, u8, u32),
     InterruptOut(u64, u8),
     /// Polling an interrupt IN endpoint for the guest.
     InterruptIn(u8),
@@ -144,6 +145,18 @@ pub struct Host {
     by_guest_id: HashMap<u64, u64>,
     receiving: HashMap<u8, Receiving>,
     closed: bool,
+}
+
+/// The most bytes the guest's bulk IN transfers in flight may ask for together. Each is a
+/// buffer of that size on this side, and a disk keeps a few of a megabyte or so in flight: past
+/// that, a transfer is refused rather than a guest making the client allocate without end.
+const MAX_IN_FLIGHT: u64 = 64 * 1024 * 1024;
+
+/// The bytes an endpoint of `wMaxPacketSize` moves per (micro)frame, as usbredir's ep_info
+/// gives them (QEMU reads them as bytes): the size, times the transactions of a high-bandwidth
+/// high-speed endpoint (bits 11 and 12, USB 2.0 §9.6.6).
+fn packet_bytes(max_packet_size: u16) -> u16 {
+    (max_packet_size & 0x7ff) * ((max_packet_size >> 11 & 3) + 1)
 }
 
 /// GET_DESCRIPTOR, standard, to the device.
@@ -205,6 +218,17 @@ impl Host {
         self.pending.insert(op, pending);
         actions.push(Action::Submit(op, request));
         op
+    }
+
+    /// The bytes the guest's bulk IN transfers in flight may read.
+    fn reading(&self) -> u64 {
+        self.pending
+            .values()
+            .map(|p| match p {
+                Pending::Bulk(_, _, reading) => u64::from(*reading),
+                _ => 0,
+            })
+            .sum()
     }
 
     fn send(&self, id: u64, packet: &Packet, actions: &mut Vec<Action>) {
@@ -270,12 +294,31 @@ impl Host {
                 self.by_guest_id.insert(id, op);
             }
             Packet::BulkPacket(t) => {
+                let reading = if t.endpoint & 0x80 != 0 { t.length } else { 0 };
+                if u64::from(reading) + self.reading() > MAX_IN_FLIGHT {
+                    warn!(
+                        "USB: bulk IN of {reading} bytes on {:#04x} refused, {} in flight",
+                        t.endpoint,
+                        self.reading()
+                    );
+                    self.send(
+                        id,
+                        &Packet::BulkPacket(Transfer {
+                            status: Status::Inval,
+                            length: 0,
+                            data: Vec::new(),
+                            ..t
+                        }),
+                        actions,
+                    );
+                    return Ok(());
+                }
                 let request = Request::Bulk {
                     endpoint: t.endpoint,
                     length: t.length,
                     data: t.data,
                 };
-                let op = self.submit(Pending::Bulk(id, t.endpoint), request, actions);
+                let op = self.submit(Pending::Bulk(id, t.endpoint, reading), request, actions);
                 self.by_guest_id.insert(id, op);
             }
             Packet::InterruptPacket(t) => {
@@ -496,7 +539,7 @@ impl Host {
                 }
                 self.send(id, &Packet::ControlPacket(reply), &mut actions);
             }
-            Pending::Bulk(id, endpoint) | Pending::InterruptOut(id, endpoint) => {
+            Pending::Bulk(id, endpoint, _) | Pending::InterruptOut(id, endpoint) => {
                 self.by_guest_id.remove(&id);
                 let (data, length) = if endpoint & 0x80 != 0 {
                     let length = completion.data.len() as u32;
@@ -744,7 +787,7 @@ impl Host {
                         kind: e.kind,
                         interval: e.interval,
                         interface: number,
-                        max_packet_size: e.max_packet_size & 0x7ff,
+                        max_packet_size: packet_bytes(e.max_packet_size),
                     };
                 }
             }
@@ -767,7 +810,7 @@ impl Host {
                     kind: e.kind,
                     interval: e.interval,
                     interface,
-                    max_packet_size: e.max_packet_size & 0x7ff,
+                    max_packet_size: packet_bytes(e.max_packet_size),
                 };
             }
         }
@@ -1009,6 +1052,82 @@ mod tests {
             assert_eq!(reply.data[2..4], (guest_total as u16).to_le_bytes());
             assert_eq!(reply.data[9..], raw[9..shown]);
         }
+    }
+
+    #[test]
+    fn a_high_bandwidth_endpoint_keeps_its_transactions() {
+        // The FIDO interrupt IN endpoint, 64 bytes twice per microframe.
+        let mut configuration = yubikey_configuration();
+        assert_eq!(configuration[61], 0x84);
+        configuration[63..65].copy_from_slice(&0x0840u16.to_le_bytes());
+        let (mut host, mut guest, description) = probed(&YUBIKEY_DEVICE, &configuration);
+        let Packet::EpInfo(endpoints) = &description[0].1 else {
+            unreachable!()
+        };
+        assert_eq!(endpoints[16 + 4].max_packet_size, 128);
+        let start = Packet::StartInterruptReceiving { endpoint: 0x84 };
+        let actions = host.from_guest(&guest.codec.write(7, &start));
+        assert!(matches!(
+            submitted(&actions)[..],
+            [(
+                _,
+                Request::Interrupt {
+                    endpoint: 0x84,
+                    length: 128,
+                    ..
+                }
+            )]
+        ));
+        guest.read(&actions);
+    }
+
+    #[test]
+    fn bulk_reads_in_flight_are_bounded() {
+        let (mut host, mut guest) = yubikey();
+        let read = |length| {
+            Packet::BulkPacket(Transfer {
+                endpoint: 0x82,
+                status: Status::Success,
+                length,
+                data: Vec::new(),
+            })
+        };
+        let half = (MAX_IN_FLIGHT / 2) as u32;
+        // Two halves fit, a byte more does not, nor one alone past the bound.
+        for (id, length, taken) in [
+            (8, half, true),
+            (9, half, true),
+            (10, 1, false),
+            (11, MAX_IN_FLIGHT as u32 + 1, false),
+        ] {
+            let actions = host.from_guest(&guest.codec.write(id, &read(length)));
+            assert_eq!(submitted(&actions).len(), usize::from(taken), "{id}");
+            let replies = guest.read(&actions);
+            if !taken {
+                assert!(
+                    matches!(
+                        replies[..],
+                        [(
+                            i,
+                            Packet::BulkPacket(Transfer {
+                                status: Status::Inval,
+                                ..
+                            })
+                        )] if i == id
+                    ),
+                    "{replies:?}"
+                );
+            }
+        }
+        // Writes take nothing of the bound.
+        let write = Packet::BulkPacket(Transfer {
+            endpoint: 0x02,
+            status: Status::Success,
+            length: 3,
+            data: vec![1, 2, 3],
+        });
+        let actions = host.from_guest(&guest.codec.write(12, &write));
+        assert_eq!(submitted(&actions).len(), 1);
     }
 
     #[test]

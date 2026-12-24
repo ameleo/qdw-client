@@ -724,7 +724,13 @@ impl Bridge {
                 break;
             }
         }
+        // Stopped (USB turned off, or the session over): each device in the guest leaves it
+        // first, as when the user gives it back, or the guest would keep a device that answers
+        // nothing, and the server its slot.
         for id in self.channels.keys().copied().collect::<Vec<_>>() {
+            if self.channels.get(&id).is_some_and(|c| c.info.is_some()) {
+                self.events.left(id);
+            }
             self.release(id);
         }
         Ok(())
