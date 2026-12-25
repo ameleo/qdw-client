@@ -23,7 +23,7 @@ libwebrtc = "0.4"
 log = "0.4"
 mdns-sd = "0.23"
 # Messages of the server (MPL-2.0), at its release.
-qdw-protocol = { git = "https://github.com/ameleo/qemu-dbus-webrtc", tag = "v0.8.0" }
+qdw-protocol = { git = "https://github.com/ameleo/qemu-dbus-webrtc", tag = "v0.11.0" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-no-provider", "stream"] }
 # aws-lc-rs, as the server: the post-quantum key exchange (X25519MLKEM768), which ring has not.
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
