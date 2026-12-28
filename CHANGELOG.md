@@ -3,10 +3,13 @@
 This file lists the changes in each release. The builds are available on the
 [releases page](https://github.com/ameleo/qdw-client/releases).
 
-## Unreleased
+## 0.1.10 — 2026-12-28
 
 - A guest pointer that is transparent all over, as some guest drivers send to hide it, no longer
   shows as a black square.
+
+It installs as 0.1.3 does, in the
+[changelog](https://github.com/ameleo/qdw-client/blob/main/CHANGELOG.md#013--2026-12-18).
 
 ## 0.1.9 — 2026-12-28
 
