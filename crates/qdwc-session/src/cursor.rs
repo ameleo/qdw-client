@@ -193,6 +193,21 @@ fn size(shape: &PointerShape) -> Option<(usize, usize)> {
     (shape.rgba.len() >= w * h * 4).then_some((w, h))
 }
 
+/// The AND mask of a BGRA picture `width` pixels wide, as CreateBitmap takes it: one bit per
+/// pixel, the leftmost the highest, in rows of whole 16-bit words. The transparent pixels are
+/// set: they keep the screen's.
+fn mask(bgra: &[u8], width: usize) -> Vec<u8> {
+    let stride = width.div_ceil(16) * 2;
+    let mut mask = vec![0; stride * (bgra.len() / 4 / width)];
+    for (i, pixel) in bgra.as_chunks::<4>().0.iter().enumerate() {
+        if pixel[3] == 0 {
+            let (x, y) = (i % width, i / width);
+            mask[y * stride + x / 8] |= 0x80 >> (x % 8);
+        }
+    }
+    mask
+}
+
 /// A cursor from an RGBA shape (straight alpha), scaled by nearest neighbour.
 fn make(shape: &PointerShape, scale: f64) -> Option<HCURSOR> {
     let (w, h) = size(shape)?;
@@ -229,16 +244,17 @@ fn make(shape: &PointerShape, scale: f64) -> Option<HCURSOR> {
                 let src_x = (x * w / sw).min(w - 1);
                 let s = (src_y * w + src_x) * 4;
                 let d = (y * sw + x) * 4;
-                // RGBA in, BGRA out (the DIB's byte order).
-                out[d] = shape.rgba[s + 2];
-                out[d + 1] = shape.rgba[s + 1];
-                out[d + 2] = shape.rgba[s];
-                out[d + 3] = shape.rgba[s + 3];
+                // RGBA in, BGRA out (the DIB's byte order). A transparent pixel is black: where
+                // Windows goes by the mask, it inverts the screen by any other colour.
+                let [r, g, b, a] = [0, 1, 2, 3].map(|i| shape.rgba[s + i]);
+                let pixel = if a == 0 { [0; 4] } else { [b, g, r, a] };
+                out[d..d + 4].copy_from_slice(&pixel);
             }
         }
-        // With a 32-bit colour bitmap Windows takes transparency from its alpha; the mask is
-        // still required and left empty.
-        let mask = CreateBitmap(sw as i32, sh as i32, 1, 1, None);
+        // Windows takes transparency from the colour bitmap's alpha, unless that is 0 all over:
+        // it then goes by the mask. Some guest drivers hide their pointer with such a shape.
+        let mask = mask(out, sw);
+        let mask = CreateBitmap(sw as i32, sh as i32, 1, 1, Some(mask.as_ptr().cast()));
         let icon = ICONINFO {
             fIcon: false.into(),
             xHotspot: ((f64::from(shape.hot_x) * scale).round() as u32).min(sw as u32 - 1),
@@ -272,6 +288,64 @@ mod tests {
             )),
         });
         assert_eq!(change, Change::Nothing);
+    }
+
+    #[test]
+    fn the_mask_keeps_the_screen_under_transparent_pixels() {
+        // Rows of 9 pixels take a 16-bit word each. A transparent shape masks every pixel.
+        let transparent = [0; 9 * 2 * 4];
+        assert_eq!(mask(&transparent, 9), [0xff, 0x80, 0xff, 0x80]);
+        let mut shape = transparent;
+        shape[3] = 0xff; // (0, 0), opaque
+        shape[(9 + 8) * 4 + 3] = 1; // (8, 1), barely visible
+        assert_eq!(mask(&shape, 9), [0x7f, 0x80, 0xff, 0x00]);
+        // A row of 17 pixels takes two words.
+        assert_eq!(mask(&[0; 17 * 4], 17), [0xff, 0xff, 0x80, 0x00]);
+    }
+
+    /// The shape some guest drivers hide their pointer with: Windows draws nothing of it.
+    #[test]
+    fn a_transparent_shape_draws_nothing() {
+        use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC, SelectObject};
+        use windows::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DrawIconEx, HICON};
+
+        const SIDE: usize = 64;
+        let shape = PointerShape {
+            width: SIDE as u32,
+            height: SIDE as u32,
+            // Transparent white: the colour must not show either.
+            rgba: [255, 255, 255, 0].repeat(SIDE * SIDE),
+            ..Default::default()
+        };
+        let cursor = make(&shape, 1.0).expect("cursor");
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: SIDE as i32,
+                biHeight: -(SIDE as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        // SAFETY: the DIB section is SIDE * SIDE 32-bit pixels, read and written within them, and
+        // freed after its last use.
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+            let old = SelectObject(dc, HGDIOBJ(bitmap.0));
+            let screen = std::slice::from_raw_parts_mut(bits as *mut u32, SIDE * SIDE);
+            screen.fill(0x0012_3456);
+            DrawIconEx(dc, 0, 0, HICON(cursor.0), 0, 0, 0, None, DI_NORMAL).unwrap();
+            assert!(screen.iter().all(|p| p & 0x00ff_ffff == 0x0012_3456));
+            SelectObject(dc, old);
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
+            let _ = DeleteDC(dc);
+            let _ = DestroyCursor(cursor);
+        }
     }
 
     #[test]
