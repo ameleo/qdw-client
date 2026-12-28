@@ -497,6 +497,9 @@ impl std::error::Error for HttpRefused {}
 pub enum Ending {
     /// Another client took the session over.
     TakenOver,
+    /// The connection broker withdrew the user's access: their sign-in was not renewed, their
+    /// account was disabled, or their right to the VM was withdrawn.
+    Revoked,
     /// The server closed the session cleanly, with nothing more to say: the VM or the server
     /// stopped, for one.
     Closed,
@@ -506,6 +509,7 @@ impl std::fmt::Display for Ending {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::TakenOver => "another client took the session over",
+            Self::Revoked => "the user's access was withdrawn",
             Self::Closed => "the server closed the session",
         })
     }
@@ -1138,6 +1142,7 @@ async fn run(
                     server_message::Message::Ended(e) => {
                         let ending = match e.reason() {
                             ended::Reason::TakenOver => Ending::TakenOver,
+                            ended::Reason::Revoked => Ending::Revoked,
                             // A shadow client's alone, which this client is not.
                             ended::Reason::Unspecified | ended::Reason::ConsentStopped => {
                                 Ending::Closed

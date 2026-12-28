@@ -849,6 +849,7 @@ fn ended_notice(ending: qdwc_core::signalling::Ending) -> &'static str {
         Ending::TakenOver => {
             t!("session.taken_over")
         }
+        Ending::Revoked => t!("session.revoked"),
         Ending::Closed => t!("session.closed"),
     }
 }
