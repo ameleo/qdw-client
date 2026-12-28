@@ -3,6 +3,11 @@
 This file lists the changes in each release. The builds are available on the
 [releases page](https://github.com/ameleo/qdw-client/releases).
 
+## Unreleased
+
+- A guest pointer that is transparent all over, as some guest drivers send to hide it, no longer
+  shows as a black square.
+
 ## 0.1.9 — 2026-12-28
 
 - When the broker withdraws the user's access during a session, the client says so, rather than
