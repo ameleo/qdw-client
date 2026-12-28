@@ -3,6 +3,15 @@
 This file lists the changes in each release. The builds are available on the
 [releases page](https://github.com/ameleo/qdw-client/releases).
 
+## 0.1.9 — 2026-12-28
+
+- When the broker withdraws the user's access during a session, the client says so, rather than
+  only that the session has ended.
+- Updated libraries, among them IronRDP's for USB devices.
+
+It installs as 0.1.3 does, in the
+[changelog](https://github.com/ameleo/qdw-client/blob/main/CHANGELOG.md#013--2026-12-18).
+
 ## 0.1.8 — 2026-12-24
 
 What a code review found, security, bugs and conformance, fixed:
