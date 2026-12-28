@@ -77,6 +77,7 @@
     "unreachable": "The server does not respond. Check your network connection and the server's address, then try again. If the problem persists, contact your administrator.",
     "failed": "The session could not be established. Check your network connection, then try again. If the problem persists, contact your administrator.",
     "taken_over": "Your remote session was disconnected because another connection was made to the session.",
+    "revoked": "Your remote session has ended because your access was withdrawn. Contact your administrator.",
     "closed": "Your remote session has ended.",
     "sign_in_browser": "Sign in in your browser window…",
     "connecting": "Connecting to the server…",

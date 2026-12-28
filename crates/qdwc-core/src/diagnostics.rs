@@ -273,10 +273,11 @@ pub fn read(report: &[RtcStats], sample: Sample, screen_mids: &[String]) -> Diag
                     frames_decoded: s.inbound.frames_decoded,
                     frames_dropped: s.inbound.frames_dropped,
                     freezes: s.inbound.freeze_count,
-                    buffer_ms: (s.inbound.jitter_buffer_emitted_count > 0).then(|| {
-                        s.inbound.jitter_buffer_delay / s.inbound.jitter_buffer_emitted_count as f64
-                            * 1000.0
-                    }),
+                    buffer_ms: (s.inbound.jitter_buffer_emitted_count > 0).then_some(
+                        s.inbound.jitter_buffer_delay
+                            / s.inbound.jitter_buffer_emitted_count as f64
+                            * 1000.0,
+                    ),
                     // libwebrtc times its own (software) decoders, over the session; the
                     // pass-through decoder takes no time, the application's is timed apart.
                     decode: (s.inbound.decoder_implementation != "Passthrough"
