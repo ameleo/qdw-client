@@ -122,11 +122,15 @@ impl PeerConnectionFactory {
         let receive_buffer = receiver
             .video_receive_buffer_bytes
             .map_or(0, |b| b.min(i32::MAX as u32) as i32);
+        let packet_buffer = receiver
+            .video_packet_buffer_packets
+            .map_or(0, |p| p.min(i32::MAX as u32) as i32);
         let sys_handle = sys_pcf::ffi::create_peer_connection_factory_with_receiver_options(
             zero_playout_delay,
             enable_warp,
             mask,
             receive_buffer,
+            packet_buffer,
         );
         Self { sys_handle }
     }

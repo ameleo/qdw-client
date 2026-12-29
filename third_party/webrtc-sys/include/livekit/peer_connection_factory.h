@@ -58,11 +58,14 @@ class PeerConnectionFactory {
   // livekit/passthrough_video_decoder.h). 0 keeps libwebrtc's decoders.
   // `video_receive_buffer_bytes`: receive buffer of the video RTP sockets
   // (WebRTC-ReceiveBufferSize, 10 000 to 10 000 000); 0 keeps the default.
+  // `video_packet_buffer_packets`: video RTP packets held while frames are
+  // assembled (WebRTC-PacketBufferMaxSize, a power of 2); 0 keeps the default.
   PeerConnectionFactory(std::shared_ptr<RtcRuntime> rtc_runtime,
                         bool zero_playout_delay,
                         bool enable_warp,
                         uint32_t passthrough_video_codecs,
-                        int video_receive_buffer_bytes);
+                        int video_receive_buffer_bytes,
+                        int video_packet_buffer_packets);
   ~PeerConnectionFactory();
 
   std::shared_ptr<PeerConnection> create_peer_connection(
@@ -121,5 +124,6 @@ create_peer_connection_factory_with_receiver_options(
     bool zero_playout_delay,
     bool enable_warp,
     uint32_t passthrough_video_codecs,
-    int video_receive_buffer_bytes);
+    int video_receive_buffer_bytes,
+    int video_packet_buffer_packets);
 }  // namespace livekit_ffi

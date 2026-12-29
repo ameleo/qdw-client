@@ -98,6 +98,11 @@ pub struct ReceiverOptions {
     /// 10 000 to 10 000 000 and falls back to its default (1 MB on Windows)
     /// outside that range; `None` keeps the default.
     pub video_receive_buffer_bytes: Option<u32>,
+    /// Video RTP packets held while frames are assembled. A frame needing
+    /// more is never assembled: libwebrtc clears the buffer and requests a
+    /// keyframe. It must be a power of 2, or libwebrtc keeps its default
+    /// (2048); `None` keeps the default.
+    pub video_packet_buffer_packets: Option<u32>,
 }
 
 impl Debug for PeerConnectionFactory {
