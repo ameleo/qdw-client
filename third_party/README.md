@@ -75,6 +75,18 @@ video RTP receive buffer and sets libwebrtc's `WebRTC-ReceiveBufferSize` field t
 - `libwebrtc`: `ReceiverOptions` (pass-through codecs, those decoded in 4:4:4, receive buffer) and
   `PeerConnectionFactory::with_receiver_options` (replacing `with_decoding_options`).
 
+### Video packet buffer (`webrtc-sys`, `libwebrtc`)
+
+libwebrtc assembles video frames from at most 2048 RTP packets. A keyframe of a detailed desktop
+needs more (2.3 MB, about 2100 packets, for 3440x1440 in AV1): libwebrtc clears its buffer and asks
+for a keyframe, as large, forever, and the screen stays frozen. The factory takes the size of that
+buffer and sets libwebrtc's `WebRTC-PacketBufferMaxSize` field trial with it (a power of 2, or
+libwebrtc keeps its default).
+
+- `webrtc-sys` `PeerConnectionFactory`: a `video_packet_buffer_packets` constructor argument and
+  `PacketBufferFieldTrials`.
+- `libwebrtc`: `ReceiverOptions::video_packet_buffer_packets`.
+
 ### NVIDIA codecs removed (`webrtc-sys`)
 
 `src/nvidia`, its loader stubs and their part of `build.rs` are removed: they were built on Linux

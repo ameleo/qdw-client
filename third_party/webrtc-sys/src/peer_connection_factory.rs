@@ -105,6 +105,9 @@ pub mod ffi {
             passthrough_video_codecs: u32,
             /// Receive buffer of the video RTP sockets, 0 for the default.
             video_receive_buffer_bytes: i32,
+            /// Video RTP packets held while frames are assembled, a power of
+            /// 2, 0 for the default.
+            video_packet_buffer_packets: i32,
         ) -> SharedPtr<PeerConnectionFactory>;
 
         fn zero_playout_delay_enabled(self: &PeerConnectionFactory) -> bool;
